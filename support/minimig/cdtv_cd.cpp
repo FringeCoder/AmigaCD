@@ -734,21 +734,29 @@ static int cmd_subq(const uint8_t *cmd, uint8_t *out)
 static int cmd_read_toc(const uint8_t *cmd, uint8_t *out)
 {
 	drive_t *drv = cdtv_find_drive();
-	if (!drv || drv->track_cnt < 1) {
+	if (!drv || drv->track_cnt < 2) {
 		cd_error = 1;
 		return -1;
 	}
 
 	uint8_t want = cmd[2];
 	bool msf = (cmd[1] & 0x02) != 0;
-	int real_tracks = drv->track_cnt - 1;           // last track entry is lead-out
-	if (real_tracks < 1) real_tracks = 1;
+	int real_tracks = drv->track_cnt - 1;
 
 	// Resolve `want` to a track index. 0xa0/0xa1/0xa2 are first/last/lead-out
 	// pseudo-points; 1..N are real tracks.
 	uint32_t lba;
 	uint8_t  control = 0x04;                        // data track default
 	uint8_t  point   = want;
+
+	// Lead-in/lead-out entries describe the disc, not an individual track.
+	// A disc containing audio must not be advertised as data-only.
+	for (int i = 0; i < real_tracks; i++) {
+		if (!(drv->track[i].attr & 0x40)) {
+			control = 0x00;
+			break;
+		}
+	}
 
 	if (want == 0xa0) {
 		lba = drv->track[0].number;                 // first track number (BCD-free)
@@ -768,9 +776,8 @@ static int cmd_read_toc(const uint8_t *cmd, uint8_t *out)
 	} else if (want >= 1 && want <= 99 && want <= real_tracks) {
 		int idx = want - 1;
 		lba = drv->track[idx].start;
-		// attr bit 0 set = audio in our ide_cdrom convention; data tracks
-		// report control=0x04, audio control=0x00.
-		if (drv->track[idx].attr & 0x01) control = 0x00;
+		// track_t stores the data flag in bit 6; the CR-511 uses bit 2.
+		control = (drv->track[idx].attr & 0x40) ? 0x04 : 0x00;
 	} else {
 		return -1;
 	}
