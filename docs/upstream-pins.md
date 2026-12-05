@@ -324,6 +324,18 @@ SR -- MSP/ISP are not in the vector, so a state saved with M set is wrong,
 which AmigaOS never does; save states stay refused on the 68030, with or
 without its MMU.
 
+## Sync 2026-12-05: `f739cc4d` USB mt32-pi control taken
+
+Main_MiSTer `f739cc4d` "Add opt-in USB mt32-pi control and per-core synth
+selection (#1437)", left out on 2026-12-03 to judge on its own, is
+cherry-picked with `-x`; it applied without conflicts. It adds an
+"mt32-pi Control" row to the UART page. The row appears only when the UART
+mode is MIDI (3) and MidiLink is set to the USB mt32-pi (2); it sends SysEx
+through `/sbin/mlinkutil` and saves the synth choice per core in
+`mt32pimode.<core>`. With any other UART setting nothing changes, so the
+Amiga core's serial and the CD32 paths are untouched. Built locally in WSL;
+not exercised on hardware.
+
 ## Sync 2026-12-03: Main six of seven Amiga-relevant taken, core both taken
 
 Main_MiSTer `fb7d444..5aed6c8`. Only what this binary runs for the Amiga core
@@ -350,7 +362,7 @@ is written against the joymap v4 rewrite (`a8ed7e9d`), which comes in with
 
 Not taken: the "remember last core" series (`d1d38573`, `670e7481`,
 `3063d47c`; a menu-core feature, and the menu core runs stock Main),
-`f739cc4d` (USB mt32-pi control, a larger shared change to judge on its own),
+`f739cc4d` (USB mt32-pi control, a larger shared change to judge on its own; taken 2026-12-05, see "Sync 2026-12-05"),
 `cdae0f9e` (MRA/MGL loader in the menu core), and the other cores' commits
 (XL1200, Firebeat, HP9K715, VHD geometry).
 
