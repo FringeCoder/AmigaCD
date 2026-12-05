@@ -334,7 +334,7 @@ mode is MIDI (3) and MidiLink is set to the USB mt32-pi (2); it sends SysEx
 through `/sbin/mlinkutil` and saves the synth choice per core in
 `mt32pimode.<core>`. With any other UART setting nothing changes, so the
 Amiga core's serial and the CD32 paths are untouched. Built locally in WSL;
-not exercised on hardware (no mt32-pi on the board).
+not exercised on hardware.
 
 ## Sync 2026-12-03: Main six of seven Amiga-relevant taken, core both taken
 
