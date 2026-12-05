@@ -35,7 +35,8 @@ against. Re-verify line numbers after moving off these.
 | ^ previous merge base, superseded 2026-09-18 | | `4145f1d` "Rotate analog OSD to match core direction (#1316)" | 2026-09-17 |
 | ^ previous merge base, superseded 2026-09-17 | | `0039110` "Apple-II: WOZ support, save states, screenshots (#1312)" | 2026-09-12 |
 | ^ previous merge base | | `0a8fb44` "minimig: resolve the quick-start ROMs through HomeDir() (#1292)" | 2026-08-24 |
-| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `7a138eb` "rtg: commit the framebuffer base address as a whole on the low-word write (#304)" -- **both commits since `e559717` taken; see "Sync 2026-12-03"**. `e559717` was the 2026-11-22 sync, merged as FringeCoder/AmigaCD_MiSTer#73 | 2026-12-03 |
+| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `7f34ec6` "Clean core-local Quartus compiler warnings (#306)" -- **RTL half taken, `Minimig.srf` not; see "Sync 2026-12-05"** -- FringeCoder/AmigaCD_MiSTer#80 | 2026-12-05 |
+| ^ previous pin, superseded 2026-12-05 | | `7a138eb` "rtg: commit the framebuffer base address as a whole on the low-word write (#304)" -- **both commits since `e559717` taken; see "Sync 2026-12-03"**. `e559717` was the 2026-11-22 sync, merged as FringeCoder/AmigaCD_MiSTer#73 | 2026-12-03 |
 | ^ previous pin, superseded (2026-11-22 sync, then 2026-12-03) | | `e47c345` "Akiko (Max Speed, Chuck Rock), Agnus, CPU, joystick, SDRAM" -- **five taken (three adapted), the TX/RX line count already here, Max Speed not; see "Sync 2026-10-30"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-30 |
 | ^ previous pin, superseded 2026-10-30 | | `bf5d061` "The Action Replay cartridge (AR5, DeMoN v2 layout) as an option to HRTmon (#291)" -- **taken, adapted to status[63]; its Verilator system sim not; see "Sync 2026-10-29"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-29 |
 | ^ previous pin, superseded 2026-10-29 | | `06db70b` "CD read speed; fix CPU (Pierre le Chef) and Denise (Alien 3)" -- **all taken, three adapted (`ce1f386` as the core half of our own CD rate), see "Sync 2026-10-28"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-28 |
@@ -335,6 +336,23 @@ through `/sbin/mlinkutil` and saves the synth choice per core in
 `mt32pimode.<core>`. With any other UART setting nothing changes, so the
 Amiga core's serial and the CD32 paths are untouched. Built locally in WSL;
 not exercised on hardware.
+
+
+Minimig-AGA `7a138eb..7f34ec6`: one commit, "Clean core-local Quartus compiler
+warnings (#306)". The RTL half is taken in FringeCoder/AmigaCD_MiSTer#80:
+
+- unread registers removed from `agnus_blitter.v` (`bltbdat_wrtn`) and
+  `a2065_ddram.v` (`ack_sync0/1`);
+- the Toccata attenuation table written as constants instead of an `initial`
+  loop.
+
+A bench compared the old and new `toccata_volume` cycle by cycle: all 64x64
+level pairs, then random input, 200k cycles, with 0 mismatches. No netlist
+change is expected.
+
+`Minimig.srf` is not taken: it would replace our own `AmigaCD.srf` wholesale.
+
+Main_MiSTer moved to `6e943e56` (Atari800 only); nothing to take.
 
 ## Sync 2026-12-03: Main six of seven Amiga-relevant taken, core both taken
 
