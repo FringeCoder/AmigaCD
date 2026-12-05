@@ -170,6 +170,8 @@ enum MENU
 	MENU_UART2,
 	MENU_UART3,
 	MENU_UART4,
+	MENU_MT32PI_CTRL1,
+	MENU_MT32PI_CTRL2,
 	MENU_BAUD1,
 	MENU_BAUD2,
 
@@ -287,6 +289,11 @@ enum MENU
 };
 
 static uint32_t menustate = MENU_NONE1;
+
+static uint8_t mt32pi_rom = 0;
+static uint8_t mt32pi_soundfont = 0;
+static uint8_t mt32pi_reversed_stereo = 0;
+
 static uint32_t parentstate;
 static uint32_t menusub = 0;
 static uint32_t menusub_last = 0; //for when we allocate it dynamically and need to know last row
@@ -4047,6 +4054,8 @@ void HandleUI(void)
 
 				if (fs_Options & SCANO_NEOGEO)
 				{
+					// Store the filename after the set.
+					if (!store_name) user_io_store_filename(selPath);
 					neocd_set_en(0);
 					neogeo_romset_tx(selPath, 0);
 				}
@@ -4161,6 +4170,9 @@ void HandleUI(void)
 			printf("Image selected: %s\n", selPath);
 			memcpy(Selected_S[(int)ioctl_index], selPath, sizeof(Selected_S[(int)ioctl_index]));
 			if (mgl->done) recent_update(SelectedDir, Selected_S[(int)ioctl_index], SelectedLabel, ioctl_index + 500);
+
+			// The last image mounted names screenshots, except for saves files or SC/FC slots.
+			if (selPath[0] && !store_name && !(fs_Options & SCANO_SAVES)) user_io_store_filename(selPath);
 
 			char idx = user_io_ext_idx(selPath, fs_pFileExt) << 6 | ioctl_index;
 			if (addon[0] == 'f' && addon[1] != '1') process_addon(addon, idx);
@@ -4982,7 +4994,12 @@ void HandleUI(void)
 				sprintf(s, " MidiLink:             %s", config_midilink_mode[midilink]);
 				OsdWrite(m++, s, menusub == 2);
 
-				if (midilink < 2)
+				if (midilink == 2)
+				{
+					OsdWrite(m++, " mt32-pi Control          \x16", menusub == 3);
+					menumask |= 0x08;
+				}
+				else if (midilink < 2)
 				{
 					sprintf(s, " Type:                %s", midilink ? "  MUNT" : "FSYNTH");
 					OsdWrite(m++, s, menusub == 3);
@@ -5091,10 +5108,19 @@ void HandleUI(void)
 				{
 					int mode = GetUARTMode();
 					int midilink = GetMidiLinkMode();
-					SetUARTMode(0);
-					SetMidiLinkMode(midilink ? 0 : 1);
-					SetUARTMode(mode);
-					menustate = MENU_UART1;
+
+					if (mode == 3 && midilink == 2)
+					{
+						menusub = 0;
+						menustate = MENU_MT32PI_CTRL1;
+					}
+					else
+					{
+						SetUARTMode(0);
+						SetMidiLinkMode(midilink ? 0 : 1);
+						SetUARTMode(mode);
+						menustate = MENU_UART1;
+					}
 				}
 				break;
 
@@ -5135,6 +5161,7 @@ void HandleUI(void)
 					speeds[2] = GetUARTbaud(4);
 					sprintf(s, "uartspeed.%s", user_io_get_core_name());
 					FileSaveConfig(s, speeds, sizeof(speeds));
+					mt32pi_usb_save_synth();
 					menustate = MENU_COMMON1;
 					menusub = 6;
 				}
@@ -5142,6 +5169,162 @@ void HandleUI(void)
 
 			default:
 				menustate = MENU_NONE1;
+				break;
+			}
+		}
+		break;
+
+
+	case MENU_MT32PI_CTRL1:
+		{
+			static const char *synth_names[] =
+			{
+				"Munt",
+				"FluidSynth",
+				"Nuked-SC55",
+				"Nuked-MT32"
+			};
+
+			static const char *rom_names[] =
+			{
+				"MT-32 Old",
+				"MT-32 New",
+				"CM-32L"
+			};
+
+			helptext_idx = 0;
+
+			menumask = 0x41; // USB Control and Back
+			if (mt32pi_usb_enabled)
+			{
+				menumask |= 0x32; // Synth, stereo and reboot
+				if (mt32pi_usb_synth == 0) menumask |= 0x04;
+				if (mt32pi_usb_synth == 1) menumask |= 0x08;
+			}
+
+			OsdSetTitle("mt32-pi Control");
+			menustate = MENU_MT32PI_CTRL2;
+			parentstate = MENU_MT32PI_CTRL1;
+
+			m = 0;
+			OsdWrite(m++);
+
+			sprintf(s, " USB Control:         %s", mt32pi_usb_enabled ? "On" : "Off");
+			OsdWrite(m++, s, menusub == 0);
+
+			sprintf(s, " Synthesizer:   %s",
+				mt32pi_usb_synth < 4 ? synth_names[mt32pi_usb_synth] : "Not set");
+			OsdWrite(m++, s, menusub == 1, !mt32pi_usb_enabled);
+
+			sprintf(s, " Munt ROM:      %s",
+				rom_names[mt32pi_rom]);
+			OsdWrite(m++, s, menusub == 2,
+				!mt32pi_usb_enabled || mt32pi_usb_synth != 0);
+
+			sprintf(s, " SoundFont:          %02X",
+				mt32pi_soundfont);
+			OsdWrite(m++, s, menusub == 3,
+				!mt32pi_usb_enabled || mt32pi_usb_synth != 1);
+
+			sprintf(s, " Reversed Stereo:    %s",
+				mt32pi_reversed_stereo ? "On" : "Off");
+			OsdWrite(m++, s, menusub == 4, !mt32pi_usb_enabled);
+
+			OsdWrite(m++);
+			OsdWrite(m++, " Reboot mt32-pi", menusub == 5, !mt32pi_usb_enabled);
+
+			while (m < 15) OsdWrite(m++);
+			OsdWrite(15, STD_BACK, menusub == 6);
+		}
+		break;
+
+	case MENU_MT32PI_CTRL2:
+		if (menu || back || (select && menusub == 6))
+		{
+			menusub = 3;
+			menustate = MENU_UART1;
+		}
+		else if (select && menusub == 0)
+		{
+			mt32pi_usb_set_enabled(!mt32pi_usb_enabled);
+			menustate = MENU_MT32PI_CTRL1;
+		}
+		else if (mt32pi_usb_enabled && GetUARTMode() == 3 &&
+		         GetMidiLinkMode() == 2 && (select || plus || minus))
+		{
+			switch (menusub)
+			{
+			case 1:
+				mt32pi_usb_select_synth(minus);
+
+
+				menustate = MENU_MT32PI_CTRL1;
+				break;
+
+			case 2:
+				if (mt32pi_usb_synth == 0)
+				{
+					if (minus)
+					{
+						mt32pi_rom =
+							mt32pi_rom ?
+							mt32pi_rom - 1 : 2;
+					}
+					else
+					{
+						mt32pi_rom =
+							(mt32pi_rom + 1) % 3;
+					}
+
+					snprintf(s, sizeof(s),
+						"/sbin/mlinkutil SYSEX "
+						"F0 7D 01 %02X F7",
+						mt32pi_rom);
+					system(s);
+				}
+
+				menustate = MENU_MT32PI_CTRL1;
+				break;
+
+			case 3:
+				if (mt32pi_usb_synth == 1)
+				{
+					if (minus)
+						mt32pi_soundfont--;
+					else
+						mt32pi_soundfont++;
+
+					snprintf(s, sizeof(s),
+						"/sbin/mlinkutil SYSEX "
+						"F0 7D 02 %02X F7",
+						mt32pi_soundfont);
+					system(s);
+				}
+
+				menustate = MENU_MT32PI_CTRL1;
+				break;
+
+			case 4:
+				mt32pi_reversed_stereo ^= 1;
+
+				snprintf(s, sizeof(s),
+					"/sbin/mlinkutil SYSEX "
+					"F0 7D 04 %02X F7",
+					mt32pi_reversed_stereo);
+				system(s);
+
+				menustate = MENU_MT32PI_CTRL1;
+				break;
+
+			case 5:
+				if (select)
+				{
+					system("/sbin/mlinkutil "
+						"SYSEX F0 7D 00 F7");
+
+					menusub = 3;
+					menustate = MENU_UART1;
+				}
 				break;
 			}
 		}
@@ -6289,7 +6472,7 @@ void HandleUI(void)
 				osd_unlocked = 1;
 				osd_lock_timer = GetTimer(cfg.osd_lock_time * 1000);
 				menustate = MENU_NONE2;
-				menu_key_set(KEY_F12);
+				menu_key_set(KEY_F12 | UPSTROKE); // a release: the next OSD press still reads as one
 			}
 			else
 			{
@@ -9074,7 +9257,7 @@ void HandleUI(void)
 			// the row it belongs to.
 			static const char *const tips[] =
 			{
-				/* 0 FastRAM  */ "Zorro II and Zorro III fast RAM. Z3 and 68000 both stop save states working, and grey those rows out when selected.",
+				/* 0 FastRAM  */ "Zorro II and Zorro III fast RAM. Z3 and 68000 both stop save states working, and grey those rows out when selected. On a CD32, \"after chip\" puts it behind chip RAM, for games such as James Pond 3 that fail with fast RAM. Takes effect at the next reset.",
 				/* 1 CPU      */ "The machine's 68020, or a 68030 with its MMU: at 40MHz or 50MHz like a real card, or Fast. No FPU. Save states work on all of them. With the test core, ARM runs a 68020 on the ARM with 8 MB of its own fast RAM.",
 				/* 2 CPU Turbo*/ "Run the 68020 at full speed rather than throttled to the stock rate. Only available when the CPU is an 020.",
 				/* 3 Main ROM */ "The Kickstart. Amiga Forever ROMs work as they are, encrypted, as long as ROM.KEY sits beside them.",
@@ -9108,7 +9291,13 @@ void HandleUI(void)
 		OsdWrite(m++, "", 0, 0);
 
 		strcpy(s, " FastRAM  : ");
-		strcat(s, config_memory_fast_msg[minimig_fast_z3(minimig_config.cpu)][((minimig_config.memory >> 4) & 0x03) | ((minimig_config.memory & 0x80) >> 5)]);
+		{
+			const int fc = ((minimig_config.memory >> 4) & 0x03) | ((minimig_config.memory & 0x80) >> 5);
+			strcat(s, config_memory_fast_msg[minimig_fast_z3(minimig_config.cpu)][fc]);
+			// Behind chip RAM in exec's list (AMIGACD_FAST_LAST_STATUS_OPT).
+			// The ARM CPU's board is there on a CD32 anyway (armcpu -B).
+			if (fc && amigacd_fast_last() && !armcpu_wanted()) strcat(s, " after chip");
+		}
 		OsdWrite(m++, s, menusub == 0, 0);
 
 		// CPU, on the line D-Cache had: the core no longer reads that bit
@@ -9307,19 +9496,24 @@ void HandleUI(void)
 		{
 			if (menusub == 0) // FastRAM cycle (mirrors CHIPSET2 menusub 5)
 			{
-				// Upstream 60a868f's order: none 2M 4M 8M 256M 384M.
+				// Upstream 60a868f's order: none 2M 4M 8M 256M 384M. On a
+				// machine with Akiko the sizes come round a second time "after
+				// chip": the board goes into exec's list behind chip RAM
+				// (AMIGACD_FAST_LAST_STATUS_OPT), for the CD32 games that take
+				// MEMF_ANY memory where they need chip RAM. Not offered with
+				// the ARM CPU, whose board is behind chip RAM there already.
 				int fc = (((minimig_config.memory >> 4) & 0x03) | ((minimig_config.memory & 0x80) >> 5));
-				if (minus)
+				const int maxfc = minimig_fast_z3(minimig_config.cpu) ? 5 : 3;
+				const bool offer = amigacd_fast_last_offered() && !armcpu_wanted();
+				if (fc > maxfc) fc = maxfc;
+				const int nsteps = offer ? 2 * maxfc + 1 : maxfc + 1;
+				int step = (offer && fc && amigacd_fast_last()) ? maxfc + fc : fc;
+				step = minus ? (step + nsteps - 1) % nsteps : (step + 1) % nsteps;
+				fc = (step > maxfc) ? step - maxfc : step;
+				if (offer)
 				{
-					fc--;
-					if (fc < 0) fc = 5;
-					if (!minimig_fast_z3(minimig_config.cpu) && fc > 3) fc = 3;
-				}
-				else
-				{
-					fc++;
-					if (fc > 5) fc = 0;
-					if (!minimig_fast_z3(minimig_config.cpu) && fc > 3) fc = 0;
+					if (step > maxfc) minimig_config.hardfile[0].reserved |= AMIGACD_HF0_FAST_LAST;
+					else minimig_config.hardfile[0].reserved &= (unsigned char)~AMIGACD_HF0_FAST_LAST;
 				}
 				minimig_config.memory = ((fc << 4) & 0x30) | ((fc << 5) & 0x80) | (minimig_config.memory & ~0xB0);
 				menustate = MENU_AMIGACD_SETTINGS1;
@@ -9346,6 +9540,10 @@ void HandleUI(void)
 					if (minimig_config.cpu & 0x2)
 						minimig_config.cpu = (minimig_config.cpu & 0x1c) | (minus ? 0x02 : 0x03);
 					minimig_ConfigCPU(minimig_config.cpu);
+					// The core's fast RAM goes while armcpu's board is in and comes
+					// back with the machine's own CPU (armcpu_core_memory): sent before
+					// the 68000 that is to run next starts from its reset vector.
+					minimig_ConfigMemory(minimig_config.memory);
 					armcpu_restart();
 				}
 				else if (minimig_config.cpu & 0x2)
@@ -9360,6 +9558,7 @@ void HandleUI(void)
 					{
 						minimig_config.armcpu = 1;
 						minimig_ConfigCPU(minimig_config.cpu);
+						minimig_ConfigMemory(minimig_config.memory);
 						armcpu_restart();
 					}
 					else
@@ -9373,6 +9572,7 @@ void HandleUI(void)
 				{
 					minimig_config.armcpu = 1;
 					minimig_ConfigCPU(minimig_config.cpu);
+					minimig_ConfigMemory(minimig_config.memory);
 					armcpu_restart();
 				}
 				menustate = MENU_AMIGACD_SETTINGS1;

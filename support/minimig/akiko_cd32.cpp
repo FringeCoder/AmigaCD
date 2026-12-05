@@ -26,6 +26,8 @@
 #include <fcntl.h>        // open, O_RDONLY, posix_fadvise, POSIX_FADV_WILLNEED
 #include <time.h>         // clock_gettime for akiko_diag timestamp
 #include <byteswap.h>     // bswap_16 for CDDA big-endian → host conversion
+#include <pthread.h>      // prefetch read-ahead worker
+#include <sched.h>        // its CPU affinity
 
 #include "../../spi.h"
 #include "../../fpga_io.h"     // fpga_spi_fast / fpga_spi_fast_block_write
@@ -37,6 +39,7 @@
 #include "../chd/mister_chd.h" // mister_chd_read_sector for CDDA pump
 #include "../physical_disc/physical_disc.h" // physical CD-ROM drive media
 #include "akiko_pace.h"                    // sector delivery floor
+#include "akiko_prefetch.h"                // PBX prefetch cache and read-ahead
 #include "akiko_framing.h"                 // command frame validity + resync
 #include "akiko_discfmt.h"                 // MSF/LBA, BCD, ISO9660 descriptors
 #include "minimig_config.h"   // minimig_reset() — used to unblock BIOS stuck
@@ -300,88 +303,129 @@ static uint32_t cd_play_end_lba     = 0;
 //                         that depend on streaming across pre-gap.
 static int32_t  cd_data_lba_base    = -1;
 
-// PBX prefetch cache (mirrors WinUAE akiko.cpp:1589-1658). Without it, every
-// sec_req is a fresh CHD seek + hunk decode (~600us+ per sector). With it, a
-// cache miss reads 128 sectors in a batch and subsequent reads in that window
-// are pure memcpy.
+// PBX prefetch cache and read-ahead: akiko_prefetch.h. One instance, for the
+// image-backed disc; a physical drive bypasses it (akiko_prefetch_get below).
+static akiko_prefetch_t cd_prefetch;
+static_assert(AKIKO_PREFETCH_SECTOR_BYTES == AKIKO_SECTOR_BYTES, "prefetch slot size");
+
+// The read-ahead worker. A CHD hunk decode is ~4 ms (5.7 ms at worst, James
+// Pond 3), and at 2x a sector is due every 6.67 ms, so a read-ahead step that
+// crossed a hunk inside user_io_poll could make a sector late on its own. The
+// worker does the read-ahead for a CHD-backed disc on CPU 0, where Main is not
+// (main.cpp pins Main to CPU 1). A cue/bin image keeps the inline read-ahead:
+// its reads share the track's file position with the main thread, and they
+// are cheap page-cache copies anyway. A physical drive never gets here.
 //
-// Multi-window LRU. Single-window thrashes on titles that interleave reads
-// from 3+ regions (Sim City alternates LBAs 868/1066/1265 and ran at 39%
-// hit ratio with one window). 4 windows is the sweet spot: Sim City 99%,
-// Microcosm 95%, no regression on sequential readers. Bumping to 8 was
-// tested 2026-05-10 — gave +0.7% on Sim City but cost 1-2% on Microcosm/CF
-// (more thinly-distributed evictions) and didn't fix streamers like Litil
-// Divil (working set >8 regions, mostly read-once). Stay at 4. ~1.18 MiB
-// BSS on the host (1 GB DDR3) is negligible.
-#define AKIKO_PREFETCH_SECTORS 128
-#define AKIKO_PREFETCH_WINDOWS 4
+// pf_mu guards cd_prefetch and the pf_worker_* state. The worker holds it only
+// to claim a slot and to file the result, never across a read. The CHD itself
+// is serialised by the lock in mister_chd_read_sector, and the worker has its
+// own hunk buffer, so main-thread reads keep theirs.
+static pthread_mutex_t pf_mu      = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  pf_cv_work = PTHREAD_COND_INITIALIZER;   // something to read
+static pthread_cond_t  pf_cv_done = PTHREAD_COND_INITIALIZER;   // a read was filed
+static drive_t  *pf_worker_drv   = NULL;   // the drive it reads for, NULL = none
+static uint32_t  pf_worker_epoch = 0;      // bumped when that drive is released
+static int       pf_worker_busy  = 0;      // a read is in flight
+static int       pf_worker_state = 0;      // 0 not started, 1 running, -1 failed
+static uint32_t  pf_worker_reads = 0, pf_worker_fails = 0;
 
-typedef struct {
-	int32_t  base_lba;     // first LBA covered, -1 = empty
-	uint32_t lru_tick;     // higher = more recently used
-	uint8_t  valid[AKIKO_PREFETCH_SECTORS];
-	uint8_t  buf[AKIKO_PREFETCH_SECTORS * AKIKO_SECTOR_BYTES];
-} prefetch_window_t;
+static void pf_wait(void *)
+{
+	pthread_cond_wait(&pf_cv_done, &pf_mu);
+}
 
-static prefetch_window_t cd_prefetch_windows[AKIKO_PREFETCH_WINDOWS];
-static uint32_t cd_prefetch_lru_counter = 0;
-static uint32_t cd_prefetch_hits = 0;
-static uint32_t cd_prefetch_misses = 0;
-static uint32_t cd_prefetch_failed_sectors = 0;
+// Caller holds pf_mu.
+static void pf_worker_quiesce_locked(void)
+{
+	while (pf_worker_busy) pthread_cond_wait(&pf_cv_done, &pf_mu);
+}
 
-// Read-ahead for a sequential reader. A refill reads 128 sectors in one go,
-// 50-140 ms inside user_io_poll, and nothing else runs meanwhile: no sector
-// push and no FMV event drain. For a stream that is one stall every 1.77 s,
-// about 4 % of the time (FringeCoder/AmigaCD docs/fmv-plan.md, run v36). So a
-// reader well into a window has the next one filled a little per sector
-// served, and never meets the miss. The window being filled keeps base_lba
-// -1, so nothing can read it until it is whole.
-#define AKIKO_PREFETCH_AHEAD_RUN   16   // sequential sectors before reading ahead
-#define AKIKO_PREFETCH_AHEAD_IDX   32   // and this far into the current window
-#define AKIKO_PREFETCH_AHEAD_STEP   2   // sectors filled per sector served
+static void *pf_worker_main(void *)
+{
+	static uint8_t sec[AKIKO_PREFETCH_SECTOR_BYTES];
+	uint8_t  *hunkbuf   = NULL;
+	uint32_t  hunkbytes = 0;
+	int       hunknum   = -1;
+	uint32_t  epoch     = 0;
+	chd_file *chd       = NULL;
 
-static int      cd_ahead_win  = -1;     // window being filled, -1 = none
-static uint32_t cd_ahead_base = 0;
-static int      cd_ahead_next = 0;      // next slot to fill
-static uint32_t cd_seq_last   = 0;      // the last LBA served
-static int      cd_seq_run    = 0;      // how many in a row were sequential
+	pthread_mutex_lock(&pf_mu);
+	for (;;) {
+		int wi, idx;
+		uint32_t lba, gen;
+		while (!(pf_worker_drv && akiko_prefetch_claim(&cd_prefetch, &wi, &idx, &lba, &gen))) {
+			pthread_cond_wait(&pf_cv_work, &pf_mu);
+		}
+		drive_t *drv = pf_worker_drv;
+		pf_worker_busy = 1;
+		// A released drive can come back at the same address with a different
+		// CHD in it, so the hunk cache is keyed on the epoch, not the pointer.
+		if (epoch != pf_worker_epoch || chd != drv->chd_f) {
+			epoch   = pf_worker_epoch;
+			chd     = drv->chd_f;
+			hunknum = -1;
+		}
+		pthread_mutex_unlock(&pf_mu);
+
+		int ok = 0;
+		if (chd) {
+			uint32_t need = chd_get_header(chd)->hunkbytes;
+			if (need > hunkbytes) {
+				free(hunkbuf);
+				hunkbuf   = (uint8_t *)malloc(need);
+				hunkbytes = hunkbuf ? need : 0;
+				hunknum   = -1;
+			}
+			if (hunkbuf) ok = cdrom_read_raw_sector_hb(drv, lba, sec, hunkbuf, &hunknum) == 0;
+		}
+
+		pthread_mutex_lock(&pf_mu);
+		akiko_prefetch_complete(&cd_prefetch, wi, idx, gen, sec, ok);
+		pf_worker_reads++;
+		if (!ok) pf_worker_fails++;
+		pf_worker_busy = 0;
+		pthread_cond_broadcast(&pf_cv_done);
+	}
+	return NULL;
+}
+
+// Starts the worker the first time a CHD is read. Returns 1 when it runs.
+static int pf_worker_start(void)
+{
+	if (pf_worker_state) return pf_worker_state > 0;
+
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	CPU_SET(0, &set);
+	pthread_attr_setaffinity_np(&attr, sizeof(set), &set);
+	pthread_t th;
+	pf_worker_state = pthread_create(&th, &attr, pf_worker_main, NULL) ? -1 : 1;
+	pthread_attr_destroy(&attr);
+	if (pf_worker_state > 0) pthread_detach(th);
+	akiko_diag("[akiko] prefetch worker %s", pf_worker_state > 0 ? "started on CPU 0" : "FAILED to start, read-ahead stays inline");
+	return pf_worker_state > 0;
+}
 
 static inline void akiko_prefetch_invalidate(void)
 {
-	for (int i = 0; i < AKIKO_PREFETCH_WINDOWS; i++) {
-		cd_prefetch_windows[i].base_lba = -1;
-	}
-	cd_ahead_win = -1;
-	cd_seq_run = 0;
+	pthread_mutex_lock(&pf_mu);
+	akiko_prefetch_invalidate(&cd_prefetch);
+	pf_worker_quiesce_locked();
+	pthread_mutex_unlock(&pf_mu);
 }
 
-// Returns window index containing lba, or -1 if not cached.
-static int akiko_prefetch_find(uint32_t lba)
+void akiko_prefetch_release(drive_t *drv)
 {
-	for (int i = 0; i < AKIKO_PREFETCH_WINDOWS; i++) {
-		const prefetch_window_t *w = &cd_prefetch_windows[i];
-		if (w->base_lba >= 0
-		    && lba >= (uint32_t)w->base_lba
-		    && lba <  (uint32_t)w->base_lba + AKIKO_PREFETCH_SECTORS) {
-			return i;
-		}
+	pthread_mutex_lock(&pf_mu);
+	if (drv && pf_worker_drv == drv) {
+		akiko_prefetch_invalidate(&cd_prefetch);
+		pf_worker_drv = NULL;
+		pf_worker_epoch++;
 	}
-	return -1;
-}
-
-// Pick eviction target: empty window if any, else oldest by lru_tick.
-// Wraparound at 4 billion accesses is benign (one comparison flips at the
-// boundary; no correctness impact).
-static int akiko_prefetch_pick_evict(void)
-{
-	int pick = 0;
-	for (int i = 0; i < AKIKO_PREFETCH_WINDOWS; i++) {
-		if (cd_prefetch_windows[i].base_lba < 0) return i;
-		if (cd_prefetch_windows[i].lru_tick < cd_prefetch_windows[pick].lru_tick) {
-			pick = i;
-		}
-	}
-	return pick;
+	pf_worker_quiesce_locked();
+	pthread_mutex_unlock(&pf_mu);
 }
 
 // Audio-play notification state (mirror of WinUAE cdrom_audiotimeout,
@@ -2889,68 +2933,22 @@ static bool akiko_cdda_pump(void)
 	return true;
 }
 
-// Refill window win_idx starting at base_lba. Reads up to AKIKO_PREFETCH_SECTORS
-// sectors; per-sector failures mark that slot invalid. Returns number of sectors
-// successfully read; 0 means the entire batch failed.
-//
-// Validity is binary (1=valid, 0=read-failed). WinUAE uses a decay counter
-// (init=3, decrement on access) as part of its eviction policy, but with our
-// LRU-by-window approach decay would silently break BIOS retry patterns:
-// after 3 accesses to the same LBA the entry would go invalid and stall the
-// read. Keep validity binary; eviction is per-window via lru_tick.
-static int akiko_prefetch_fill(drive_t *drv, int win_idx, uint32_t base_lba)
+static int akiko_prefetch_read(void *ctx, uint32_t lba, uint8_t *dst)
 {
-	prefetch_window_t *w = &cd_prefetch_windows[win_idx];
-	w->base_lba = (int32_t)base_lba;
-	int filled = 0;
-	for (int i = 0; i < AKIKO_PREFETCH_SECTORS; i++) {
-		uint32_t lba = base_lba + i;
-		uint8_t *slot = &w->buf[i * AKIKO_SECTOR_BYTES];
-		if (cdrom_read_raw_sector(drv, lba, slot) == 0) {
-			w->valid[i] = 1;
-			filled++;
-		} else {
-			w->valid[i] = 0;
-			cd_prefetch_failed_sectors++;
-		}
-	}
-	return filled;
-}
-
-// Fill up to n more sectors of the window being read ahead, and publish it
-// when it is whole.
-static void akiko_prefetch_ahead_step(drive_t *drv, int n)
-{
-	prefetch_window_t *w = &cd_prefetch_windows[cd_ahead_win];
-	while (n-- > 0 && cd_ahead_next < AKIKO_PREFETCH_SECTORS) {
-		int i = cd_ahead_next++;
-		if (cdrom_read_raw_sector(drv, cd_ahead_base + i, &w->buf[i * AKIKO_SECTOR_BYTES]) == 0) {
-			w->valid[i] = 1;
-		} else {
-			w->valid[i] = 0;
-			cd_prefetch_failed_sectors++;
-		}
-	}
-	if (cd_ahead_next == AKIKO_PREFETCH_SECTORS) {
-		w->base_lba = (int32_t)cd_ahead_base;
-		w->lru_tick = ++cd_prefetch_lru_counter;
-		cd_ahead_win = -1;
-	}
+	return cdrom_read_raw_sector((drive_t *)ctx, lba, dst);
 }
 
 // Returns 0 on cache hit (buf populated), -1 on miss-and-refill-failed, or
 // -2 on cached-as-bad. -2 = sector failed to read; caller should skip the PBX
 // push so the FPGA holds sec_req and BIOS retries on the next poll.
 //
-// On miss, evict the LRU window and refill it. The fill base is aligned to a
-// 128-sector boundary so cache windows are predictable and short backwards
-// seeks (BIOS often re-reads PVD/dirent after data passes) stay in-window.
+// The cache policy, and when it reads ahead, are in akiko_prefetch.cpp.
 static int akiko_prefetch_get(drive_t *drv, uint32_t lba, uint8_t *out_buf)
 {
 	// Phase 3 item 8: a physical drive bypasses this cache entirely.
 	//
-	// On a miss, akiko_prefetch_fill reads AKIKO_PREFETCH_SECTORS (128)
-	// sectors synchronously. Against a CHD that is cheap -- decompress a few
+	// A seek that misses the cache reads a whole window, 128 sectors,
+	// synchronously. Against a CHD that is cheap -- decompress a few
 	// hunks out of the page cache. Against a real drive, each ring miss in
 	// physical_disc costs a blocking SG_IO of SYNC_IO_BURST (8) sectors with
 	// a 3-second timeout, so one cold window is ~16 blocking round trips
@@ -2972,66 +2970,78 @@ static int akiko_prefetch_get(drive_t *drv, uint32_t lba, uint8_t *out_buf)
 		return (cdrom_read_raw_sector(drv, lba, out_buf) == 0) ? 0 : -2;
 	}
 
-	int win = akiko_prefetch_find(lba);
-	if (win < 0 && cd_ahead_win >= 0) {
-		// The reader outran the read-ahead: finish it. A miss anywhere else
-		// abandons it, so the eviction below cannot pick a half-filled window
-		// that is still being written.
-		if (lba >= cd_ahead_base && lba < cd_ahead_base + AKIKO_PREFETCH_SECTORS) {
-			akiko_prefetch_ahead_step(drv, AKIKO_PREFETCH_SECTORS);
-			win = akiko_prefetch_find(lba);
-		} else {
-			cd_ahead_win = -1;
-		}
-	}
-	if (win < 0) {
-		cd_prefetch_misses++;
-		win = akiko_prefetch_pick_evict();
-		uint32_t base = (lba / AKIKO_PREFETCH_SECTORS) * AKIKO_PREFETCH_SECTORS;
-		if (akiko_prefetch_fill(drv, win, base) == 0) {
-			akiko_diag("[akiko] prefetch fill TOTAL FAIL win=%d base=%u (req lba=%u)",
-			           win, base, lba);
-			return -1;
-		}
-		akiko_diag("[akiko] prefetch refill win=%d base=%u (req lba=%u hits=%u misses=%u failed=%u)",
-		           win, base, lba, cd_prefetch_hits, cd_prefetch_misses,
-		           cd_prefetch_failed_sectors);
-	} else {
-		cd_prefetch_hits++;
-	}
-	prefetch_window_t *w = &cd_prefetch_windows[win];
-	w->lru_tick = ++cd_prefetch_lru_counter;
-	int idx = (int)(lba - (uint32_t)w->base_lba);
-	if (w->valid[idx] == 0) {
-		// In-window but flagged bad. Try a single-sector re-read for this
-		// LBA only — transient CHD errors shouldn't permanently poison the
-		// cache slot.
-		uint8_t *slot = &w->buf[idx * AKIKO_SECTOR_BYTES];
-		if (cdrom_read_raw_sector(drv, lba, slot) == 0) {
-			w->valid[idx] = 1;
-		} else {
-			return -2;
-		}
-	}
-	memcpy(out_buf, &w->buf[idx * AKIKO_SECTOR_BYTES], AKIKO_SECTOR_BYTES);
+	const int async = drv->chd_f && pf_worker_start();
 
-	if (lba == cd_seq_last + 1) cd_seq_run++;
-	else if (lba != cd_seq_last) cd_seq_run = 0;
-	cd_seq_last = lba;
-
-	if (cd_ahead_win >= 0) {
-		akiko_prefetch_ahead_step(drv, AKIKO_PREFETCH_AHEAD_STEP);
-	} else if (cd_seq_run >= AKIKO_PREFETCH_AHEAD_RUN && idx >= AKIKO_PREFETCH_AHEAD_IDX) {
-		uint32_t next = (uint32_t)w->base_lba + AKIKO_PREFETCH_SECTORS;
-		if (akiko_prefetch_find(next) < 0) {
-			// The current window was just touched, so it is never the oldest.
-			cd_ahead_win  = akiko_prefetch_pick_evict();
-			cd_ahead_base = next;
-			cd_ahead_next = 0;
-			cd_prefetch_windows[cd_ahead_win].base_lba = -1;
-		}
+	pthread_mutex_lock(&pf_mu);
+	if (async ? (pf_worker_drv != drv) : (pf_worker_drv != NULL)) {
+		pf_worker_quiesce_locked();
+		pf_worker_drv = async ? drv : NULL;
 	}
-	return 0;
+	cd_prefetch.async    = async;
+	cd_prefetch.wait     = pf_wait;
+	cd_prefetch.wait_ctx = NULL;
+	int rc = akiko_prefetch_get(&cd_prefetch, lba, out_buf, akiko_prefetch_read, drv);
+	if (async && cd_prefetch.ahead >= 0) pthread_cond_signal(&pf_cv_work);
+	const int      ev    = cd_prefetch.last_event;
+	const int      win   = cd_prefetch.last_win;
+	const uint32_t base  = cd_prefetch.last_base;
+	const int      sync  = cd_prefetch.last_sync;
+	const uint32_t hits  = cd_prefetch.hits, misses = cd_prefetch.misses;
+	const uint32_t fails = cd_prefetch.failed_sectors, wreads = pf_worker_reads;
+	pthread_mutex_unlock(&pf_mu);
+
+	if (ev == AKIKO_PF_FULL && rc == -1) {
+		akiko_diag("[akiko] prefetch fill TOTAL FAIL win=%d base=%u (req lba=%u)",
+		           win, base, lba);
+	} else if (ev != AKIKO_PF_HIT) {
+		static const char *const kind[] = { "hit", "full", "partial", "catch-up" };
+		akiko_diag("[akiko] prefetch refill win=%d base=%u (req lba=%u %s sync=%d hits=%u misses=%u failed=%u%s worker_reads=%u)",
+		           win, base, lba, kind[ev], sync, hits, misses, fails,
+		           async ? "" : " inline", wreads);
+	}
+	return rc;
+}
+
+// How late the Main is with each sector, against the rate the core paces
+// at (akiko_pace.h, akiko_cadence_t). One line every 600 sectors, and the
+// longest gap between two polls of this bridge over the same stretch, which
+// is what any lateness has to come from.
+static akiko_cadence_t cd_cadence = { -1, 0, 0, {0}, 0, 0 };
+static int64_t cd_poll_last_us = 0;
+static int64_t cd_poll_gap_max_us = 0;
+
+static void akiko_cadence_note(uint32_t lba, int64_t now_us)
+{
+	const int64_t period = akiko_rate_period_us(
+		(int)user_io_status_get(AKIKO_RATE_STATUS));
+	akiko_cadence_add(&cd_cadence, (int32_t)lba, now_us, period);
+	if (cd_cadence.n < 600) return;
+	const akiko_cadence_t &c = cd_cadence;
+	akiko_diag("[akiko] cadence P=%lldus n=%u late 0 %u, <=0.5ms %u, <=1ms %u, "
+	           "<=2ms %u, <=5ms %u, more %u; late %lldus total, max %lldus, "
+	           "poll gap max %lldus, last lba=%u",
+	           (long long)period, c.n, c.bins[0], c.bins[1], c.bins[2],
+	           c.bins[3], c.bins[4], c.bins[5], (long long)c.late_us,
+	           (long long)c.max_us, (long long)cd_poll_gap_max_us, lba);
+	const int32_t keep_lba = c.last_lba;
+	const int64_t keep_us  = c.ship_us;
+	akiko_cadence_reset(&cd_cadence);
+	cd_cadence.last_lba = keep_lba;
+	cd_cadence.ship_us  = keep_us;
+	cd_poll_gap_max_us  = 0;
+}
+
+static void akiko_poll_gap_note(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	const int64_t now = (int64_t)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+	// Only while a read is armed: an idle bridge's gaps are nobody's problem.
+	if (cd_poll_last_us && cd_data_lba_base != -1) {
+		const int64_t gap = now - cd_poll_last_us;
+		if (gap > cd_poll_gap_max_us) cd_poll_gap_max_us = gap;
+	}
+	cd_poll_last_us = now;
 }
 
 // Service one akiko_sec_req. Reads the engine's current sector_counter,
@@ -3284,6 +3294,7 @@ static bool akiko_handle_sec_req(void)
 
 	akiko_push_sector(buf);
 	clock_gettime(CLOCK_MONOTONIC, &ts3);
+	akiko_cadence_note(lba, (int64_t)ts3.tv_sec * 1000000LL + ts3.tv_nsec / 1000);
 
 	// Signed math throughout — when tv_nsec wraps across a second, the diff
 	// is genuinely negative until the tv_sec component compensates. Casting
@@ -3580,6 +3591,7 @@ static inline bool cd32_active(void)
 
 void akiko_cd32_poll(void)
 {
+	akiko_poll_gap_note();
 	cdda_mon_poll();
 
 	// Hold the disc genuinely ABSENT until the boot settle expires, not merely

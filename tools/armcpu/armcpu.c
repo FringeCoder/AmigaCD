@@ -22,6 +22,10 @@
  *     -C  the CPU Musashi plays: 68000 (default), 68010, 68EC020, 68020,
  *         68030 or 68040 (with its FPU). The address bus stays 24 bits wide,
  *         as on an EC020: the Amiga behind the proxy has no more.
+ *     -B  fast RAM last, for a CD32: the board goes into exec's list at
+ *         priority -20, behind chip RAM, so allocations land in chip RAM as
+ *         on a real CD32 (its cd.device gives Akiko MEMF_PUBLIC buffers,
+ *         which Akiko's DMA cannot reach in ARM memory); overrides -P
  *     -R  the ARM core to itself, for this run only: every interrupt that can
  *         move and every task that can move go to the other core, and the
  *         emulator runs SCHED_FIFO with its memory locked. All of it is put
@@ -56,7 +60,7 @@
  *
  * The bridge's 1 MB window is in the 68k's byte order, so a halfword or word
  * is byte-swapped here (latprobe -P does the same). The emulator follows the
- * ROM overlay itself -- CIA-A PRA bit 0 through DDRA, as Gary does -- and
+ * ROM overlay itself -- off at the first CIA-A write, as the core does -- and
  * reads $000000-$07FFFF from its own copy of the ROM while it is on, so the
  * reset vectors never depend on the bus. Interrupts: Paula's level is read
  * from armcpu_bridge STATUS every slice of 500 68000 cycles and handed to
@@ -117,7 +121,6 @@ static uint32_t ctrl_bits;         /* OWN plus the mode bits */
 
 static uint8_t  rom[0x80000];      /* $F80000-$FFFFFF */
 static int      ovl = 1;           /* ROM overlay on $000000 (after reset) */
-static uint8_t  cia_pra, cia_ddra;
 
 static uint64_t n_rom, n_bus_rd, n_bus_wr;
 
@@ -168,16 +171,18 @@ static inline uint16_t bus_rd16(uint32_t a) { set_bank(a); n_bus_rd++; return __
 static inline void bus_wr8(uint32_t a, uint8_t v)   { set_bank(a); n_bus_wr++; win[a & 0xFFFFF] = v; }
 static inline void bus_wr16(uint32_t a, uint16_t v) { set_bank(a); n_bus_wr++; *(volatile uint16_t *)(win + (a & 0xFFFFF)) = __builtin_bswap16(v); }
 
-/* CIA-A PRA bit 0 is OVL; with DDRA bit 0 an input the line is pulled up */
+/* The overlay as the core keeps it (minimig.v, reg ovl): on at reset, off at
+ * the first write to CIA-A, whatever the register or the value, and not on
+ * again until the next reset. Not as Gary does it, from PRA bit 0 through
+ * DDRA: the CD32 extended ROM writes $FD to PRA with DDRA $03 (PC $E5ABBE,
+ * 2026-11-27), which on Gary's reading puts the ROM back over chip RAM. The
+ * core ignores that write, so the fx68k ran on; armcpu read its ROM copy for
+ * $0-$7FFFF from then on, and Super Stardust went wild. armcpu has to see the
+ * memory map the core gives everything else on the bus. */
 static inline void cia_track(uint32_t a, uint8_t v)
 {
 	if ((a & 0xFF0000) != 0xBF0000 || (a & 0x1001) != 0x0001) return;   /* CIA-A, odd byte */
-	switch ((a >> 8) & 15) {
-	case 0: cia_pra  = v; break;
-	case 2: cia_ddra = v; break;
-	default: return;
-	}
-	ovl = !((cia_ddra & 1) && !(cia_pra & 1));
+	ovl = 0;
 	event("CIA-A write %06x = %02x", a, v);
 }
 
@@ -196,11 +201,21 @@ static uint8_t  ac_lo;                   /* the nibble written to $4A */
 static uint64_t n_fast;
 static int      fast_first;              /* -P */
 
-/* -P: the MemHeader expansion.library builds at the board's base carries
- * ln_Pri at +9; give it 5 as it is written, before it is enqueued */
+/* The MemHeader expansion.library builds at the board's base carries ln_Pri
+ * at +9; set it as it is written, before it is enqueued:
+ *   -P: 5, ahead of slow RAM (fast RAM first).
+ *   -B: -20, behind chip RAM's -10, for a CD32. Its cd.device allocates
+ *       Akiko's DMA buffers as plain MEMF_PUBLIC (extended ROM $E00928),
+ *       which on a real CD32 can only be chip RAM. This board is in ARM
+ *       memory, where Akiko's DMA cannot reach: given it, Akiko read every
+ *       command as zeros and no disc was read (2026-11-26). Behind chip RAM,
+ *       it is used once chip RAM is full. */
+static int fast_behind;                  /* -B */
 static inline uint8_t fast_pri(uint32_t off, uint8_t v)
 {
-	return (fast_first && off == 9) ? 5 : v;
+	if (off != 9) return v;
+	if (fast_behind) return (uint8_t)-20;
+	return fast_first ? 5 : v;
 }
 
 /* er_Type (Zorro II, memory into the free list, size), er_Product, er_Flags
@@ -356,6 +371,12 @@ unsigned int m68k_read_memory_8(unsigned int a)
 unsigned int m68k_read_memory_16(unsigned int a)
 {
 	a &= 0xFFFFFF;
+	/* A 68020 reads a word at an odd address, which a 68000 traps: two byte
+	 * cycles, as its bus does. Taken as one 16-bit load it is an unaligned
+	 * access to the bridge's device memory, which killed armcpu (Super
+	 * Stardust run wild at an odd PC, 2026-11-26), and at a window's or the
+	 * board's last byte it reads past the end. */
+	if (a & 1) return (m68k_read_memory_8(a) << 8) | m68k_read_memory_8((a + 1) & 0xFFFFFF);
 	if (is_rom(a)) { n_rom++; return (rom[a & 0x7FFFF] << 8) | rom[(a + 1) & 0x7FFFF]; }
 	if (is_fast(a)) { n_fast++; return (fast[a - fast_base] << 8) | fast[a - fast_base + 1]; }
 	if (is_ac(a)) return (ac_read(a) << 8) | ac_read(a + 1);
@@ -386,6 +407,11 @@ void m68k_write_memory_8(unsigned int a, unsigned int v)
 void m68k_write_memory_16(unsigned int a, unsigned int v)
 {
 	a &= 0xFFFFFF;
+	if (a & 1) {                                  /* odd: two byte cycles, see the read */
+		m68k_write_memory_8(a, (v >> 8) & 0xFF);
+		m68k_write_memory_8((a + 1) & 0xFFFFFF, v & 0xFF);
+		return;
+	}
 	if (a >= 0xF80000) return;
 	if (is_fast(a)) {
 		n_fast++;
@@ -416,7 +442,6 @@ static void armcpu_reset_instr(void)
 	int64_t t0 = now_ns();
 	while (now_ns() - t0 < 20000) ;
 	ctl[1] = ctrl_bits;
-	cia_pra = cia_ddra = 0;
 	ovl = 1;
 	bank_cur = 0xFFFFFFFFu;
 	fast_reset();
@@ -553,7 +578,7 @@ int main(int argc, char **argv)
 	const char *cpu_name = "68000";
 	unsigned mode = 6;
 
-	while ((opt = getopt(argc, argv, "r:t:m:c:C:F:M:PRd:qfwDh")) != -1) {
+	while ((opt = getopt(argc, argv, "r:t:m:c:C:F:M:PBRd:qfwDh")) != -1) {
 		switch (opt) {
 		case 'r': rom_path = optarg; break;
 		case 't': seconds = atof(optarg); break;
@@ -566,6 +591,7 @@ int main(int argc, char **argv)
 		case 'w': warm = 1; break;
 		case 'F': fast_mb = atoi(optarg); break;
 		case 'P': fast_first = 1; break;
+		case 'B': fast_behind = 1; break;
 		case 'R': rt = 1; break;
 		case 'C': {
 			static const struct { const char *n; unsigned t; } types[] = {
@@ -586,7 +612,7 @@ int main(int argc, char **argv)
 			else { fprintf(stderr, "-M t:x:y, at most %d\n", MAX_CLICKS); return 2; }
 			break;
 		default:
-			fprintf(stderr, "usage: %s [-r rom] [-t seconds] [-m mode] [-c cpu] [-C type] [-F MB] [-P] [-R] [-M t:x:y] [-q] [-d file] [-f] [-w] [-D]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-r rom] [-t seconds] [-m mode] [-c cpu] [-C type] [-F MB] [-P] [-B] [-R] [-M t:x:y] [-q] [-d file] [-f] [-w] [-D]\n", argv[0]);
 			return 2;
 		}
 	}

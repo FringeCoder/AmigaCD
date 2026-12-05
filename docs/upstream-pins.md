@@ -20,7 +20,8 @@ against. Re-verify line numbers after moving off these.
 | ^ previous pin, superseded 2026-08-24 | | `748eb1d` "cd-da fixes" | 2026-08-03 |
 | ^ `ab2f602` was recorded here on 2026-08-07 but never extracted — see below | | | |
 | ^ its fork base (upstream `Main_MiSTer`) | | `7317947` | 2026-07-13 |
-| `MiSTer-devel/Main_MiSTer` | `master` | `fb7d444` "Fix video_mode_adjust call, remove obsolete code." -- **5 of 34 taken, all clean: input, INI and MGL only. Other cores, the core-dispatch refactor, upstream's SNAC and the Chinon Akiko not; see "Sync 2026-11-22"** | 2026-11-22 |
+| `MiSTer-devel/Main_MiSTer` | `master` | `5aed6c8` "Release 20261203." -- **six Amiga-relevant commits cherry-picked onto master, one deferred until #158 lands; see "Sync 2026-12-03"**. The 2026-11-22 sync to `fb7d444` came in with #158, merged after this one | 2026-12-03 |
+| ^ previous pin, superseded 2026-12-03 | | `fb7d444` "Fix video_mode_adjust call, remove obsolete code." -- **5 of 34 taken, all clean: input, INI and MGL only. Other cores, the core-dispatch refactor, upstream's SNAC and the Chinon Akiko not; see "Sync 2026-11-22"** | 2026-11-22 |
 | ^ previous pin, superseded 2026-11-22 | | `0827165` "Minimig: CD read speed Max Speed, data read stops CD audio" -- **the IDE fixes taken; Max Speed and the CD32 audio stop not (ours stops the pump already); see "Sync 2026-10-30"** | 2026-10-30 |
 | ^ previous pin, superseded 2026-10-30 | | `b4aac02` "input: force feedback requested by the core (#1393)" -- **both taken, the Action Replay adapted to status[63]; see "Sync 2026-10-29"** | 2026-10-29 |
 | ^ previous pin, superseded 2026-10-29 | | `bfb5cd0` "Minimig: CD read speed for the CD32 and CDTV drive" -- **seven of thirteen taken (two adapted); the CD read speed setting NOT taken, its status bits are our save state's; see "Sync 2026-10-28"** | 2026-10-28 |
@@ -36,8 +37,9 @@ against. Re-verify line numbers after moving off these.
 | ^ previous merge base, superseded 2026-09-18 | | `4145f1d` "Rotate analog OSD to match core direction (#1316)" | 2026-09-17 |
 | ^ previous merge base, superseded 2026-09-17 | | `0039110` "Apple-II: WOZ support, save states, screenshots (#1312)" | 2026-09-12 |
 | ^ previous merge base | | `0a8fb44` "minimig: resolve the quick-start ROMs through HomeDir() (#1292)" | 2026-08-24 |
-| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `e559717` "TG68K MMU: micro-TLB with four entries per kind of access (#300)" -- **five taken (three adapted), the read-request LUT already here; the SNAC, the Chinon Akiko and the RTG Zorro III board not; see "Sync 2026-11-22"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-1122` | 2026-11-22 |
-| ^ previous pin, superseded 2026-11-22 | | `e47c345` "Akiko (Max Speed, Chuck Rock), Agnus, CPU, joystick, SDRAM" -- **five taken (three adapted), the TX/RX line count already here, Max Speed not; see "Sync 2026-10-30"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-30 |
+| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `7f34ec6` "Clean core-local Quartus compiler warnings (#306)" -- **RTL half taken, `Minimig.srf` not; see "Sync 2026-12-05"** -- FringeCoder/AmigaCD_MiSTer#80 | 2026-12-05 |
+| ^ previous pin, superseded 2026-12-05 | | `7a138eb` "rtg: commit the framebuffer base address as a whole on the low-word write (#304)" -- **both commits since `e559717` taken; see "Sync 2026-12-03"**. `e559717` was the 2026-11-22 sync, merged as FringeCoder/AmigaCD_MiSTer#73 | 2026-12-03 |
+| ^ previous pin, superseded (2026-11-22 sync, then 2026-12-03) | | `e47c345` "Akiko (Max Speed, Chuck Rock), Agnus, CPU, joystick, SDRAM" -- **five taken (three adapted), the TX/RX line count already here, Max Speed not; see "Sync 2026-10-30"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-30 |
 | ^ previous pin, superseded 2026-10-30 | | `bf5d061` "The Action Replay cartridge (AR5, DeMoN v2 layout) as an option to HRTmon (#291)" -- **taken, adapted to status[63]; its Verilator system sim not; see "Sync 2026-10-29"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-29 |
 | ^ previous pin, superseded 2026-10-29 | | `06db70b` "CD read speed; fix CPU (Pierre le Chef) and Denise (Alien 3)" -- **all taken, three adapted (`ce1f386` as the core half of our own CD rate), see "Sync 2026-10-28"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-28 |
 | ^ previous pin, superseded 2026-10-28 | | `ba5adba` "Improve the timings (SDRAM pins, CPU data path) - #289" -- **all but `cf24493` taken, see "Sync 2026-10-26"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-1026` | 2026-10-26 |
@@ -430,6 +432,70 @@ the new `a7_live` with A7 and restores the M bit's shadow (`preMmode`) with
 SR -- MSP/ISP are not in the vector, so a state saved with M set is wrong,
 which AmigaOS never does; save states stay refused on the 68030, with or
 without its MMU.
+
+## Sync 2026-12-05: Main `f739cc4d` USB mt32-pi control, Minimig `7f34ec6` warning cleanup
+
+Main_MiSTer `f739cc4d` "Add opt-in USB mt32-pi control and per-core synth
+selection (#1437)", left out on 2026-12-03 to judge on its own, is
+cherry-picked with `-x`; it applied without conflicts. It adds an
+"mt32-pi Control" row to the UART page. The row appears only when the UART
+mode is MIDI (3) and MidiLink is set to the USB mt32-pi (2); it sends SysEx
+through `/sbin/mlinkutil` and saves the synth choice per core in
+`mt32pimode.<core>`. With any other UART setting nothing changes, so the
+Amiga core's serial and the CD32 paths are untouched. Built locally in WSL;
+not exercised on hardware.
+
+Minimig-AGA `7a138eb..7f34ec6`: one commit, "Clean core-local Quartus compiler
+warnings (#306)". The RTL half is taken in FringeCoder/AmigaCD_MiSTer#80:
+
+- unread registers removed from `agnus_blitter.v` (`bltbdat_wrtn`) and
+  `a2065_ddram.v` (`ack_sync0/1`);
+- the Toccata attenuation table written as constants instead of an `initial`
+  loop.
+
+A bench compared the old and new `toccata_volume` cycle by cycle: all 64x64
+level pairs, then random input, 200k cycles, with 0 mismatches. No netlist
+change is expected.
+
+`Minimig.srf` is not taken: it would replace our own `AmigaCD.srf` wholesale.
+
+Main_MiSTer moved to `6e943e56` (Atari800 only); nothing to take.
+
+## Sync 2026-12-03: Main six of seven Amiga-relevant taken, core both taken
+
+Main_MiSTer `fb7d444..5aed6c8`. Only what this binary runs for the Amiga core
+is considered (see the sync rule in memory: other cores run stock Main).
+
+Taken, cherry-picked with `-x`:
+
+- `8b692cb5` the file name is stored when a CD is mounted in a non-zero slot
+  (the CDTV drive is slot 1).
+- `47783fb4` the OSD key is released after the OSD lock code.
+- `a5c1b78d` the PlayStation pad lightbar on kernel 6.18.
+- `ece098c9` CDTV READ TOC: a disc with audio is no longer reported as
+  data-only, and a track's control byte comes from the data flag in bit 6.
+  Conflicted with ours; upstream's version taken. Our comment said bit 0
+  marked audio, but `ide_cdrom.cpp` sets `attr = 0x40` for data and never
+  sets bit 0, so every track read as data here too.
+- `b68fc36c` the fake RDB's vendor, product and revision are written field by
+  field instead of one strcpy that overran an 8-byte array.
+- `fa6a1f85` the HDR InfoFrame layout and AVI colorimetry.
+
+Deferred: `e23f7822` (joymapping ignores the OSD combo's bouncing buttons). It
+is written against the joymap v4 rewrite (`a8ed7e9d`), which comes in with
+#158. Take it after #158 merges.
+
+Not taken: the "remember last core" series (`d1d38573`, `670e7481`,
+`3063d47c`; a menu-core feature, and the menu core runs stock Main),
+`f739cc4d` (USB mt32-pi control, a larger shared change to judge on its own; taken 2026-12-05, see "Sync 2026-12-05"),
+`cdae0f9e` (MRA/MGL loader in the menu core), and the other cores' commits
+(XL1200, Firebeat, HP9K715, VHD geometry).
+
+Minimig-AGA `e559717..7a138eb`, both taken: `575b8e7` (a CIA TOD carry was
+lost on any CPU write to the CIA, not only TOD writes; ours had the same
+condition) and `7a138eb` (the RTG base address is committed whole on the low
+word write). The CIA benches `tb_cia_tod_alarm`, `tb_cia_leftovers` and
+`tb_ciab_lookahead_equiv` pass.
 
 ## Sync 2026-10-16: six of seven taken, two of them adapted, one not taken
 
