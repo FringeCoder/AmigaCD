@@ -325,7 +325,7 @@ SR -- MSP/ISP are not in the vector, so a state saved with M set is wrong,
 which AmigaOS never does; save states stay refused on the 68030, with or
 without its MMU.
 
-## Sync 2026-12-05: `f739cc4d` USB mt32-pi control taken
+## Sync 2026-12-05: Main `f739cc4d` USB mt32-pi control, Minimig `7f34ec6` warning cleanup
 
 Main_MiSTer `f739cc4d` "Add opt-in USB mt32-pi control and per-core synth
 selection (#1437)", left out on 2026-12-03 to judge on its own, is
@@ -336,7 +336,6 @@ through `/sbin/mlinkutil` and saves the synth choice per core in
 `mt32pimode.<core>`. With any other UART setting nothing changes, so the
 Amiga core's serial and the CD32 paths are untouched. Built locally in WSL;
 not exercised on hardware.
-
 
 Minimig-AGA `7a138eb..7f34ec6`: one commit, "Clean core-local Quartus compiler
 warnings (#306)". The RTL half is taken in FringeCoder/AmigaCD_MiSTer#80:
