@@ -22,10 +22,11 @@ set -euo pipefail
 REPO_SLUG="${AMIGACD_REPO:-FringeCoder/AmigaCD}"
 BINARY_NAME="${AMIGACD_BINARY_NAME:-MiSTer_AmigaCD}"
 
+# Under bin/: the artifact also carries tools/, so it is rooted at the repo.
 if [ -n "${AMIGACD_STRIPPED:-}" ]; then
-    ARTIFACT_FILE="MiSTer"
+    ARTIFACT_FILE="bin/MiSTer"
 else
-    ARTIFACT_FILE="MiSTer.elf"
+    ARTIFACT_FILE="bin/MiSTer.elf"
 fi
 
 cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"

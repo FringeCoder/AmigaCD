@@ -108,6 +108,11 @@ jobs:
           name: MiSTer_AmigaCD
           path: dist-in
 
+      # The artifact holds bin/ and tools/, so upload-artifact roots it at the
+      # repository and the binaries arrive under bin/. Until e42c2e4 it held
+      # bin/ alone and they arrived at the top; v20261206's first run failed
+      # here on that. `ls -R` so a layout change shows what did arrive.
+      #
       # Named as it is deployed (scripts/deploy-from-ci.sh, docs/deployment.md):
       # MiSTer_AmigaCD beside MiSTer on the card. The .elf keeps symbols, for
       # reading a crash log against.
@@ -115,8 +120,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp dist-in/MiSTer     dist/MiSTer_AmigaCD
-          cp dist-in/MiSTer.elf dist/MiSTer_AmigaCD.elf
+          ls -R dist-in
+          cp dist-in/bin/MiSTer     dist/MiSTer_AmigaCD
+          cp dist-in/bin/MiSTer.elf dist/MiSTer_AmigaCD.elf
           chmod +x dist/MiSTer_AmigaCD
           (cd dist && sha256sum MiSTer_AmigaCD MiSTer_AmigaCD.elf > SHA256SUMS)
           cat dist/SHA256SUMS
