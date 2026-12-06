@@ -35,7 +35,8 @@ $ErrorActionPreference = 'Stop'
 
 if ($env:AMIGACD_REPO) { $RepoSlug = $env:AMIGACD_REPO } else { $RepoSlug = 'FringeCoder/AmigaCD' }
 if ($env:AMIGACD_BINARY_NAME) { $BinaryName = $env:AMIGACD_BINARY_NAME } else { $BinaryName = 'MiSTer_AmigaCD' }
-if ($Stripped) { $ArtifactFile = 'MiSTer' } else { $ArtifactFile = 'MiSTer.elf' }
+# Under bin/: the artifact also carries tools/, so it is rooted at the repo.
+if ($Stripped) { $ArtifactFile = 'bin/MiSTer' } else { $ArtifactFile = 'bin/MiSTer.elf' }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
