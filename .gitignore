@@ -88,3 +88,7 @@ tools/latprobe/latprobe
 # fmvbench (tools/fmvbench): make -C tools/fmvbench, and its host build
 tools/fmvbench/fmvbench
 tools/fmvbench/fmvbench-host
+
+# iverilog writes a.out when a bench is compiled without -o (one was
+# committed by accident in #111).
+a.out
