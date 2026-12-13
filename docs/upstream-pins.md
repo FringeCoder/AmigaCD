@@ -433,6 +433,24 @@ SR -- MSP/ISP are not in the vector, so a state saved with M set is wrong,
 which AmigaOS never does; save states stay refused on the 68030, with or
 without its MMU.
 
+## Sync 2026-12-13: Main `142930a6` taken, Minimig RTG blitter not yet
+
+Main_MiSTer `6e943e56..75bce761`. Taken with `-x`: `142930a6`
+"file_io: FileCanWrite returns false on a read-only mount (#1452)". It is
+shared code, and Minimig's `InsertFloppy` (`minimig_fdd.cpp`) uses it: an ADF
+on a read-only mount was silently not inserted. Not taken, since they are other
+cores: AtariST `10e58bfc`, MSX `5771e3e6`, NeXT `0e8e9d2c` and HP9K425
+`75bce761`.
+
+Minimig-AGA `7f34ec6..6488549`: the RTG hardware blitter, `7251946` (#307),
+and its cache-barrier deadlock fix, `6488549` (#309). They are NOT taken yet.
+This is a new DDR3 master behind a fair arbiter, a cache-drain barrier in
+`ddram_ctrl`, a new `rtg_blit.v` of about 1200 lines, and register additions
+to `fastchip`/`rtg`. It also needs the new MiSTer.card 0.3. Our `ddram_ctrl`
+and DDR3 arbiter chain (dsnd, mirror, FMV, A2065) have diverged from
+upstream's, so the port has to be done by hand, and it lands on a CPU path
+that already misses timing (-0.216 on #74). It needs its own PR.
+
 ## Sync 2026-12-05: Main `f739cc4d` USB mt32-pi control, Minimig `7f34ec6` warning cleanup
 
 Main_MiSTer `f739cc4d` "Add opt-in USB mt32-pi control and per-core synth
