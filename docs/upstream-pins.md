@@ -433,6 +433,28 @@ SR -- MSP/ISP are not in the vector, so a state saved with M set is wrong,
 which AmigaOS never does; save states stay refused on the 68030, with or
 without its MMU.
 
+## Sync 2026-12-19: input and HDMI audio taken, CD32 RTC flag not needed
+
+Main_MiSTer `75bce761..61378e4b`. Taken with `-x`, all shared code the Amiga
+core runs: `b6b5a2b2` (USB SuperSNAC adapter uses UNIQ, no merge), `985a3861`
+(LightGun calibration applies at once, no division by zero), `61378e4b`
+(make_unique enumerates per device ID) and `d15d1b62` (HDMI audio rate from
+DAC settings and EDID, with per-core overrides back to auto). All four applied
+without conflicts and the build is clean.
+
+Not taken: `ec8db6bb` "minimig: tell the core when a CD32 is selected
+(#1469)". It sends a CD32 flag in bit 6 of the chipset byte so the core can
+hide the `$DC0000` RTC. This fork already tells the core about a stock CD32
+through `status[65]` (`AMIGACD_CD32_STATUS_OPT`), so the core port gates the
+RTC on that instead and Main needs nothing. The other commits are other cores:
+SGI Indy `461d253f`, NeXT `54113f2d`, `83da2976`, `4e03abc5` and `7df80488`,
+Apple-IIgs `35e77cd6` and `14e00c62`, Apple-IIgs/NeXT `4febd6b8`, and BeBox
+`3b7ae97d`.
+
+Minimig-AGA `6488549..375e344`: `375e344` (#313, hide the RTC on a CD32) and
+`2c2b5de` (#311, no WRITE GATE when a read DMA stops with `DSKLEN=$4000`),
+both ported to the core in FringeCoder/AmigaCD_MiSTer#87.
+
 ## Sync 2026-12-13: Main `142930a6` taken, Minimig RTG blitter not yet
 
 Main_MiSTer `6e943e56..75bce761`. Taken with `-x`: `142930a6`
