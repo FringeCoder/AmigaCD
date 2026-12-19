@@ -1596,7 +1596,15 @@ void input_lightgun_save(int idx, int32_t *cal)
 	static char name[128];
 	sprintf(name, "%s_gun_cal_%04x_%04x_v2.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid);
 	FileSaveConfig(name, cal, 4 * sizeof(int32_t));
-	memcpy(input[idx].guncal, cal, sizeof(input[idx].guncal));
+	// Buttons and IR tracking can use separate input nodes (e.g. Wiimote).
+	// Update every node sharing this calibration file so it takes effect immediately.
+	for (int i = 0; i < NUMDEV; i++)
+	{
+		if (input[i].vid == input[idx].vid && input[i].pid == input[idx].pid)
+		{
+			memcpy(input[i].guncal, cal, sizeof(input[i].guncal));
+		}
+	}
 }
 
 static void input_lightgun_load(int idx)
@@ -3610,7 +3618,11 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 				const int64_t centred = value - ((int64_t)absinfo->minimum + absinfo->maximum) / 2;
 
 				int range = is_psx() ? 128 : 127;
-				value = (int)((centred * range) / hrange);
+
+				if (hrange == 0)
+					value = (int)((centred * range));
+				else
+					value = (int)((centred * range) / hrange);
 
 				// final check to eliminate additive error
 				if (value < -range) value = -range;
@@ -3749,11 +3761,14 @@ void send_map_cmd(int key)
 // add sequential suffixes for non-merged devices
 void make_unique(uint16_t vid, uint16_t pid, int type)
 {
-	int cnt = 0;
 	int lastmin = -1;
 	int min;
+	char base_id[NUMDEV][sizeof(input[0].id)];
+	bool done[NUMDEV] = {};
 
 	printf("make_unique(%04X,%04X,%d)\n", vid, pid, type);
+
+	for (int i = 0; i < NUMDEV; i++) strcpy(base_id[i], input[i].id);
 
 	while(1)
 	{
@@ -3779,7 +3794,15 @@ void make_unique(uint16_t vid, uint16_t pid, int type)
 		if (idx < 0) break;
 
 		lastmin = min;
-		sprintf(input[idx].id + strlen(input[idx].id), "/%d", cnt++);
+
+		int cnt = 0;
+		for (int i = 0; i < NUMDEV; i++)
+		{
+			if (done[i] && !strcmp(base_id[i], base_id[idx])) cnt++;
+		}
+
+		done[idx] = true;
+		sprintf(input[idx].id + strlen(input[idx].id), "/%d", cnt);
 	}
 }
 
@@ -3870,6 +3893,7 @@ void mergedevs()
 	make_unique(0x16D0, 0x127E, 1);  // Reflex Adapt to USB
 	make_unique(0x16D0, 0x1460, 1);  // Reflex Adapt Classic2USB
 	make_unique(0x1209, 0x595A, 1);  // RetroZord adapter
+	make_unique(0x303A, 0x83F7, 1);  // USB SuperSNAC Adapter
 
 	if (cfg.no_merge_vid)
 	{
@@ -5497,7 +5521,8 @@ int input_test(int getchar)
 						//Arduino and Teensy devices may share the same VID:PID, so additional field UNIQ is used to differentiate them
 						//Reflex Adapt also uses the UNIQ field to differentiate between device modes
 						//RetroZord Adapter also uses the UNIQ field to differentiate between device modes
-						if ((input[n].vid == 0x2341 || (input[n].vid == 0x16C0 && (input[n].pid>>8) == 0x4) || (input[n].vid == 0x16D0 && (input[n].pid == 0x127E || input[n].pid == 0x1460)) || (input[n].vid == 0x1209 && input[n].pid == 0x595A)) && strlen(uniq))
+						//USB SuperSNAC Adapter also uses the UNIQ field to differentiate between device modes
+						if ((input[n].vid == 0x2341 || (input[n].vid == 0x16C0 && (input[n].pid>>8) == 0x4) || (input[n].vid == 0x16D0 && (input[n].pid == 0x127E || input[n].pid == 0x1460)) || (input[n].vid == 0x1209 && input[n].pid == 0x595A) || (input[n].vid == 0x303A && input[n].pid == 0x83F7)) && strlen(uniq))
 						{
 							snprintf(input[n].idstr, sizeof(input[n].idstr), "%04x_%04x_%s", input[n].vid, input[n].pid, uniq);
 							char *p;
