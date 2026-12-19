@@ -1066,11 +1066,7 @@ static void amigacd_cycle_extdrive(int fu, int forward)
 	uint8_t  driveMask = 0x0F;
 	if ((mask16 & 64) && (mask16 & 128)) driveMask &= 0x03;
 
-	if (df[fu].status & DSK_INSERTED)   // an image was mounted; eject it
-	{
-		FileClose(&df[fu].file);
-		if (df[fu].fluxFile) df[fu].fluxFile->closeFile();
-	}
+	EjectFloppy(&df[fu]);   // an image may be mounted; the drive takes over
 
 	// Skip anything absent or already claimed by the other unit; fall back to
 	// image after a full lap.
@@ -1093,7 +1089,6 @@ static void amigacd_cycle_extdrive(int fu, int forward)
 	} while (inUse && loops <= 5);
 	if (inUse) minimig_config.floppy.extDrives[fu] = 0;
 
-	df[fu].status = 0;
 	minimig_ConfigFloppyExt(minimig_config.floppy.extDrives[0], minimig_config.floppy.extDrives[1],
 	                        minimig_config.floppy.extDrives[2], minimig_config.floppy.extDrives[3]);
 }
@@ -7864,8 +7859,7 @@ void HandleUI(void)
 				ioctl_index = 0;
 				if (df[menusub].status & DSK_INSERTED) // eject selected floppy
 				{
-					df[menusub].status = 0;
-					FileClose(&df[menusub].file);
+					EjectFloppy(&df[menusub]);
 					menustate = MENU_MINIMIG_MAIN1;
 				}
 				else
@@ -7970,7 +7964,7 @@ void HandleUI(void)
 		}
 		else if (c == KEY_BACKSPACE) // eject all floppies
 		{
-			for (int i = 0; i <= drives; i++) df[i].status = 0;
+			for (int i = 0; i <= drives; i++) EjectFloppy(&df[i]);
 			menustate = MENU_MINIMIG_MAIN1;
 		}
 		else if (right)
@@ -9232,8 +9226,7 @@ void HandleUI(void)
 		else if (c == KEY_BACKSPACE && (menusub == 2 || menusub == 3)) // eject floppy
 		{
 			int fu = menusub - 2;
-			df[fu].status = 0;
-			FileClose(&df[fu].file);
+			EjectFloppy(&df[fu]);
 			menustate = MENU_AMIGACD_MAIN1;
 		}
 		else if (right) // -> stock MiSTer "System" menu (load cores / reboot)
