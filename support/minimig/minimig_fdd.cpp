@@ -754,6 +754,25 @@ static bool OpenDMS(adfTYPE* drive, const char* path)
 	return ok;
 }
 
+// ex_status has to be cleared along with status. UpdateDriveStatus() sends it
+// on every poll, and the core ORs its density bit into the drive's flux mode
+// with no regard for disk_present. An eject that cleared only status left an
+// empty drive that had held an IPF running as a virtual flux drive with no
+// data: never ready, so a reset dropped it from the drive ID probe, and write
+// protected. The flux reader is freed here too; the OSD ejects left the
+// image file open until the next insert.
+void EjectFloppy(adfTYPE *drive)
+{
+	FileClose(&drive->file);
+	if (drive->fluxFile)
+	{
+		delete drive->fluxFile;
+		drive->fluxFile = NULL;
+	}
+	drive->status = 0;
+	drive->ex_status = 0;
+}
+
 // insert floppy image pointed to to by global <file> into <drive>
 void InsertFloppy(adfTYPE* drive, char* path)
 {
@@ -761,6 +780,10 @@ void InsertFloppy(adfTYPE* drive, char* path)
 	drive->fluxFile = NULL;
 	if (tmpFlux) delete tmpFlux;
 	tmpFlux = NULL;
+	// Empty until an image is in: a failed open must not leave the previous
+	// disk's status, or its flux density bit, standing for a drive with no file.
+	drive->status = 0;
+	drive->ex_status = 0;
 
 	int writable = FileCanWrite(path);
 	bool dms = false;

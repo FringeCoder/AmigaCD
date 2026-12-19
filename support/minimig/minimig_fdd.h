@@ -86,6 +86,9 @@ extern adfTYPE df[4];
 void UpdateDriveStatus(void);
 void HandleFDD(unsigned char c1, unsigned char c2);
 void InsertFloppy(adfTYPE *drive, char* path);
+// Empties a drive: closes its image, frees its flux reader and clears both
+// status words. Every eject goes through here, so nothing is left behind.
+void EjectFloppy(adfTYPE *drive);
 
 #endif
 

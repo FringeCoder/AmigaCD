@@ -681,11 +681,7 @@ static void minimig_floppy_snapshot()
 // from the OSD.
 static void minimig_floppy_mount_from_config()
 {
-	for (int i = 0; i < 4; i++)
-	{
-		df[i].status = 0;
-		FileClose(&df[i].file);
-	}
+	for (int i = 0; i < 4; i++) EjectFloppy(&df[i]);
 
 	for (int i = 0; i < 2; i++)
 	{
