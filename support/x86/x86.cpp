@@ -874,6 +874,8 @@ void x86_poll(int only_ide)
 		sd_req >>= 3;
 		if (!only_ide && (sd_req & 3)) fdd_io(sd_req & 1);
 	}
+
+	ide_poll();
 }
 
 void x86_set_image(int num, char *filename)
