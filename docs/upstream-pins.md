@@ -20,7 +20,8 @@ against. Re-verify line numbers after moving off these.
 | ^ previous pin, superseded 2026-08-24 | | `748eb1d` "cd-da fixes" | 2026-08-03 |
 | ^ `ab2f602` was recorded here on 2026-08-07 but never extracted — see below | | | |
 | ^ its fork base (upstream `Main_MiSTer`) | | `7317947` | 2026-07-13 |
-| `MiSTer-devel/Main_MiSTer` | `master` | `5aed6c8` "Release 20261203." -- **six Amiga-relevant commits cherry-picked onto master, one deferred until #158 lands; see "Sync 2026-12-03"**. The 2026-11-22 sync to `fb7d444` came in with #158, merged after this one | 2026-12-03 |
+| `MiSTer-devel/Main_MiSTer` | `master` | `161b4ef9` "Input: Drop accelerometer/gyroscope devices by checking device properties (#1482)" -- **five Amiga-relevant commits taken; see "Sync 2026-12-22"**. The syncs of 2026-12-05, 12-13 and 12-19 are in their own sections | 2026-12-22 |
+| ^ previous pin, superseded 2026-12-05 | | `5aed6c8` "Release 20261203." -- **six Amiga-relevant commits cherry-picked onto master, one deferred until #158 lands; see "Sync 2026-12-03"**. The 2026-11-22 sync to `fb7d444` came in with #158, merged after this one | 2026-12-03 |
 | ^ previous pin, superseded 2026-12-03 | | `fb7d444` "Fix video_mode_adjust call, remove obsolete code." -- **5 of 34 taken, all clean: input, INI and MGL only. Other cores, the core-dispatch refactor, upstream's SNAC and the Chinon Akiko not; see "Sync 2026-11-22"** | 2026-11-22 |
 | ^ previous pin, superseded 2026-11-22 | | `0827165` "Minimig: CD read speed Max Speed, data read stops CD audio" -- **the IDE fixes taken; Max Speed and the CD32 audio stop not (ours stops the pump already); see "Sync 2026-10-30"** | 2026-10-30 |
 | ^ previous pin, superseded 2026-10-30 | | `b4aac02` "input: force feedback requested by the core (#1393)" -- **both taken, the Action Replay adapted to status[63]; see "Sync 2026-10-29"** | 2026-10-29 |
@@ -37,7 +38,8 @@ against. Re-verify line numbers after moving off these.
 | ^ previous merge base, superseded 2026-09-18 | | `4145f1d` "Rotate analog OSD to match core direction (#1316)" | 2026-09-17 |
 | ^ previous merge base, superseded 2026-09-17 | | `0039110` "Apple-II: WOZ support, save states, screenshots (#1312)" | 2026-09-12 |
 | ^ previous merge base | | `0a8fb44` "minimig: resolve the quick-start ROMs through HomeDir() (#1292)" | 2026-08-24 |
-| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `7f34ec6` "Clean core-local Quartus compiler warnings (#306)" -- **RTL half taken, `Minimig.srf` not; see "Sync 2026-12-05"** -- FringeCoder/AmigaCD_MiSTer#80 | 2026-12-05 |
+| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `375e344` "hide the $DC0000 RTC when the host selects CD32 (#313)" -- **ported in FringeCoder/AmigaCD_MiSTer#87; nothing newer on 2026-12-22** | 2026-12-19 |
+| ^ previous pin, superseded 2026-12-13 | | `7f34ec6` "Clean core-local Quartus compiler warnings (#306)" -- **RTL half taken, `Minimig.srf` not; see "Sync 2026-12-05"** -- FringeCoder/AmigaCD_MiSTer#80 | 2026-12-05 |
 | ^ previous pin, superseded 2026-12-05 | | `7a138eb` "rtg: commit the framebuffer base address as a whole on the low-word write (#304)" -- **both commits since `e559717` taken; see "Sync 2026-12-03"**. `e559717` was the 2026-11-22 sync, merged as FringeCoder/AmigaCD_MiSTer#73 | 2026-12-03 |
 | ^ previous pin, superseded (2026-11-22 sync, then 2026-12-03) | | `e47c345` "Akiko (Max Speed, Chuck Rock), Agnus, CPU, joystick, SDRAM" -- **five taken (three adapted), the TX/RX line count already here, Max Speed not; see "Sync 2026-10-30"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-30 |
 | ^ previous pin, superseded 2026-10-30 | | `bf5d061` "The Action Replay cartridge (AR5, DeMoN v2 layout) as an option to HRTmon (#291)" -- **taken, adapted to status[63]; its Verilator system sim not; see "Sync 2026-10-29"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-29 |
@@ -432,6 +434,29 @@ the new `a7_live` with A7 and restores the M bit's shadow (`preMmode`) with
 SR -- MSP/ISP are not in the vector, so a state saved with M set is wrong,
 which AmigaOS never does; save states stay refused on the 68030, with or
 without its MMU.
+
+## Sync 2026-12-22: input scanning worker, Wiimote, IDE write runs
+
+Main_MiSTer `61378e4b..161b4ef9`. Taken with `-x`:
+
+- `e8b8d05d` (#1477): input devices are opened, grabbed and closed on a worker
+  thread. A hotplug used to stall the main loop for up to 94 ms, which here
+  also stalls the CD bridge.
+- `35fe09a6` (#1473) and its fix `6c92f213` (#1481): Wiimote light gun
+  calculations, MotionPlus prediction. `remember_last_core` stays out of
+  `cfg.h`, since this fork does not have it.
+- `161b4ef9` (#1482): accelerometer and gyroscope devices are dropped by their
+  kernel property.
+- `10705be8` (#1480): hard disk writes are gathered into runs of up to 64 KB.
+  `ide_poll()` is called from `user_io.cpp`, where this fork polls the Amiga's
+  IDE, instead of upstream's `support/minimig/minimig.cpp`, and from
+  `x86_poll()`. **A guest's hardfile write now reaches the card up to 0.5 s
+  after the guest was told it is done** (20 ms once it stops writing), so
+  killing Main or cutting the power inside that window loses it. A core load,
+  a core reset, an image change and a reboot from the menu flush first.
+
+Not taken: `d3e92653` and `9c74457a` (x86 shared folder) and `2637c5a9`
+(Bandai Playdia). Minimig-AGA has nothing after `375e344`.
 
 ## Sync 2026-12-19: input and HDMI audio taken, CD32 RTC flag not needed
 
