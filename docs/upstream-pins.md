@@ -9,7 +9,8 @@ against. Re-verify line numbers after moving off these.
 | `kblood/Minimig-AGA-cd32-cdtv-native-akiko` | `amigacd-core` | `a27f4e8` "AmigaCD: identify as a separate core" | 2026-07-29 |
 | ^ **but we build `feature/misterfloppy`** — see "Which core branch to build" | | | 2026-08-03 |
 | ^ previous pin, superseded 2026-08-01 | `amiga-console` | `c5eb180` | 2026-06-13 |
-| `Anime0t4ku/Main_MiSTer_Physical_Disc` | `master` | `7dc46c72` "Merge PR #25, nonblocking phys read" -- **the module taken whole; its Mega CD caller not; see "Sync 2026-11-22"** | 2026-11-22 |
+| `Anime0t4ku/Main_MiSTer_Physical_Disc` | `master` | `ad2da723` "Merge PR #28, issue26-snatcher-pregap" -- **the module taken whole; its Mega CD caller not; see "Sync 2026-12-27"** | 2026-12-27 |
+| ^ previous pin, superseded 2026-12-27 | | `7dc46c72` "Merge PR #25, nonblocking phys read" -- see "Sync 2026-11-22" | 2026-11-22 |
 | ^ previous pin, superseded 2026-11-22 | | `e6e62b2` "Merge PR #23, megacd-cdg-psx-fixes" -- module files unchanged, see below | 2026-10-16 |
 | ^ previous pin, superseded 2026-10-16 | | `554dbbc` "Merge PR #20, megacd-cdg" | 2026-10-11 |
 | ^ previous pin, superseded 2026-10-11 | | `dc0c4c9` "Merge PR #18, boot-launch" | 2026-10-09 |
@@ -20,7 +21,8 @@ against. Re-verify line numbers after moving off these.
 | ^ previous pin, superseded 2026-08-24 | | `748eb1d` "cd-da fixes" | 2026-08-03 |
 | ^ `ab2f602` was recorded here on 2026-08-07 but never extracted — see below | | | |
 | ^ its fork base (upstream `Main_MiSTer`) | | `7317947` | 2026-07-13 |
-| `MiSTer-devel/Main_MiSTer` | `master` | `161b4ef9` "Input: Drop accelerometer/gyroscope devices by checking device properties (#1482)" -- **five Amiga-relevant commits taken; see "Sync 2026-12-22"**. The syncs of 2026-12-05, 12-13 and 12-19 are in their own sections | 2026-12-22 |
+| `MiSTer-devel/Main_MiSTer` | `master` | `0d894524` "mac: mount a default PRAM image when the slot has nothing saved (#1488)" -- **one Amiga-relevant commit of four, taken in part; see "Sync 2026-12-27"** | 2026-12-27 |
+| ^ previous pin, superseded 2026-12-27 | | `161b4ef9` "Input: Drop accelerometer/gyroscope devices by checking device properties (#1482)" -- **five Amiga-relevant commits taken; see "Sync 2026-12-22"**. The syncs of 2026-12-05, 12-13 and 12-19 are in their own sections | 2026-12-22 |
 | ^ previous pin, superseded 2026-12-05 | | `5aed6c8` "Release 20261203." -- **six Amiga-relevant commits cherry-picked onto master, one deferred until #158 lands; see "Sync 2026-12-03"**. The 2026-11-22 sync to `fb7d444` came in with #158, merged after this one | 2026-12-03 |
 | ^ previous pin, superseded 2026-12-03 | | `fb7d444` "Fix video_mode_adjust call, remove obsolete code." -- **5 of 34 taken, all clean: input, INI and MGL only. Other cores, the core-dispatch refactor, upstream's SNAC and the Chinon Akiko not; see "Sync 2026-11-22"** | 2026-11-22 |
 | ^ previous pin, superseded 2026-11-22 | | `0827165` "Minimig: CD read speed Max Speed, data read stops CD audio" -- **the IDE fixes taken; Max Speed and the CD32 audio stop not (ours stops the pump already); see "Sync 2026-10-30"** | 2026-10-30 |
@@ -38,7 +40,8 @@ against. Re-verify line numbers after moving off these.
 | ^ previous merge base, superseded 2026-09-18 | | `4145f1d` "Rotate analog OSD to match core direction (#1316)" | 2026-09-17 |
 | ^ previous merge base, superseded 2026-09-17 | | `0039110` "Apple-II: WOZ support, save states, screenshots (#1312)" | 2026-09-12 |
 | ^ previous merge base | | `0a8fb44` "minimig: resolve the quick-start ROMs through HomeDir() (#1292)" | 2026-08-24 |
-| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `375e344` "hide the $DC0000 RTC when the host selects CD32 (#313)" -- **ported in FringeCoder/AmigaCD_MiSTer#87; nothing newer on 2026-12-22** | 2026-12-19 |
+| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `cb3b250` "RTG blitter: fix wrong words in the widest copies, a possible hang, and its timing (#315)" -- **taken, clean; FringeCoder/AmigaCD_MiSTer `sync/rtg-blitter-315`; see "Sync 2026-12-27"** | 2026-12-27 |
+| ^ previous pin, superseded 2026-12-27 | | `375e344` "hide the $DC0000 RTC when the host selects CD32 (#313)" -- **ported in FringeCoder/AmigaCD_MiSTer#87; nothing newer on 2026-12-22** | 2026-12-19 |
 | ^ previous pin, superseded 2026-12-13 | | `7f34ec6` "Clean core-local Quartus compiler warnings (#306)" -- **RTL half taken, `Minimig.srf` not; see "Sync 2026-12-05"** -- FringeCoder/AmigaCD_MiSTer#80 | 2026-12-05 |
 | ^ previous pin, superseded 2026-12-05 | | `7a138eb` "rtg: commit the framebuffer base address as a whole on the low-word write (#304)" -- **both commits since `e559717` taken; see "Sync 2026-12-03"**. `e559717` was the 2026-11-22 sync, merged as FringeCoder/AmigaCD_MiSTer#73 | 2026-12-03 |
 | ^ previous pin, superseded (2026-11-22 sync, then 2026-12-03) | | `e47c345` "Akiko (Max Speed, Chuck Rock), Agnus, CPU, joystick, SDRAM" -- **five taken (three adapted), the TX/RX line count already here, Max Speed not; see "Sync 2026-10-30"** -- FringeCoder/AmigaCD_MiSTer `claude/resync-upstream-70pn9b` | 2026-10-30 |
@@ -434,6 +437,38 @@ the new `a7_live` with A7 and restores the M bit's shadow (`preMmode`) with
 SR -- MSP/ISP are not in the vector, so a state saved with M set is wrong,
 which AmigaOS never does; save states stay refused on the 68030, with or
 without its MMU.
+
+## Sync 2026-12-27: NVRAM messages on screen, RTG blitter fix
+
+Main_MiSTer `161b4ef9..0d894524`. One of the four commits touches the Amiga:
+
+- `8b6dfa49` (#1486), taken **in part**. Its first half repeats an NVRAM load
+  that landed in the core reset. **Already here** since `409b45d` (2026-10-09),
+  with five retries instead of three, and none once the game has written NVRAM.
+  Its second half reports CD32 save problems on screen and is taken,
+  **adapted**:
+  - failures use `Info()`'s priority slot, so a video mode popup cannot
+    replace them;
+  - "NVRAM not saved, loading the save file failed" shows once per load.
+    A blocked write stays dirty and is retried about once a minute, and
+    upstream would show the message every time;
+  - the load failure shows after the last retry, or when a retry is abandoned.
+
+Not taken: `878a21b1` (AtariST), `2ffb8e10` (SkinkMax) and `0d894524` (Mac).
+
+`Anime0t4ku/Main_MiSTer_Physical_Disc` `7dc46c72..ad2da723`: the module gains
+`physical_disc_subq_position()`, copied verbatim. Only the fork's Mega CD code
+calls it, so nothing changes here. The disc-type enum has not moved.
+
+Minimig-AGA `375e344..cb3b250`: `cb3b250` (#315) fixes wrong words in RTG
+copies whose rows fill the row buffer, and a hang if the cache barrier answers
+early, and it shortens the blitter's worst paths. It applied without conflicts,
+and `rtg_blit.v` is identical to upstream's. Upstream's new bench fails on our
+previous `rtg_blit.v` (wrong data in a 16376-byte-wide copy) and passes on the
+new one. It only matters in builds with `RTG_BLITTER`. **No fit yet.**
+
+`kblood/Main_MiSTer-cd32-cdtv` (`52625a4`) and
+`kblood/Minimig-AGA-cd32-cdtv-native-akiko` (`a27f4e8`) have not moved.
 
 ## Sync 2026-12-22: input scanning worker, Wiimote, IDE write runs
 
