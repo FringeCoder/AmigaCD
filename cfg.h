@@ -124,6 +124,10 @@ typedef struct {
 	uint8_t amigacd_fmv_show;  // FMV picture: 1 on whatever the IO word says, 2 also ignore the key
 	uint8_t amigacd_fmv_slowcmd;  // 1: CL450 commands accepted at the next model advance, as before run v31 (A/B)
 	uint8_t sanity_check;
+	// Append optional settings so existing configuration members keep their offsets.
+	uint16_t wiimote_gyro_timeout;
+	uint8_t wiimote_gyro;
+	uint8_t wiimote_filter;
 } cfg_t;
 
 extern cfg_t cfg;
