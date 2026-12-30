@@ -21,7 +21,8 @@ against. Re-verify line numbers after moving off these.
 | ^ previous pin, superseded 2026-08-24 | | `748eb1d` "cd-da fixes" | 2026-08-03 |
 | ^ `ab2f602` was recorded here on 2026-08-07 but never extracted — see below | | | |
 | ^ its fork base (upstream `Main_MiSTer`) | | `7317947` | 2026-07-13 |
-| `MiSTer-devel/Main_MiSTer` | `master` | `0d894524` "mac: mount a default PRAM image when the slot has nothing saved (#1488)" -- **one Amiga-relevant commit of four, taken in part; see "Sync 2026-12-27"** | 2026-12-27 |
+| `MiSTer-devel/Main_MiSTer` | `master` | `089b77fa` "Pentium-PC: wire x86 shared folder polling and reset (#1499)" -- **three Amiga-relevant commits taken, clean; see "Sync 2026-12-30"** | 2026-12-30 |
+| ^ previous pin, superseded 2026-12-30 | | `0d894524` "mac: mount a default PRAM image when the slot has nothing saved (#1488)" -- **one Amiga-relevant commit of four, taken in part; see "Sync 2026-12-27"** | 2026-12-27 |
 | ^ previous pin, superseded 2026-12-27 | | `161b4ef9` "Input: Drop accelerometer/gyroscope devices by checking device properties (#1482)" -- **five Amiga-relevant commits taken; see "Sync 2026-12-22"**. The syncs of 2026-12-05, 12-13 and 12-19 are in their own sections | 2026-12-22 |
 | ^ previous pin, superseded 2026-12-05 | | `5aed6c8` "Release 20261203." -- **six Amiga-relevant commits cherry-picked onto master, one deferred until #158 lands; see "Sync 2026-12-03"**. The 2026-11-22 sync to `fb7d444` came in with #158, merged after this one | 2026-12-03 |
 | ^ previous pin, superseded 2026-12-03 | | `fb7d444` "Fix video_mode_adjust call, remove obsolete code." -- **5 of 34 taken, all clean: input, INI and MGL only. Other cores, the core-dispatch refactor, upstream's SNAC and the Chinon Akiko not; see "Sync 2026-11-22"** | 2026-11-22 |
@@ -40,7 +41,8 @@ against. Re-verify line numbers after moving off these.
 | ^ previous merge base, superseded 2026-09-18 | | `4145f1d` "Rotate analog OSD to match core direction (#1316)" | 2026-09-17 |
 | ^ previous merge base, superseded 2026-09-17 | | `0039110` "Apple-II: WOZ support, save states, screenshots (#1312)" | 2026-09-12 |
 | ^ previous merge base | | `0a8fb44` "minimig: resolve the quick-start ROMs through HomeDir() (#1292)" | 2026-08-24 |
-| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `cb3b250` "RTG blitter: fix wrong words in the widest copies, a possible hang, and its timing (#315)" -- **taken, clean; FringeCoder/AmigaCD_MiSTer `sync/rtg-blitter-315`; see "Sync 2026-12-27"** | 2026-12-27 |
+| `MiSTer-devel/Minimig-AGA_MiSTer` | `MiSTer` | `484b1b90` "denise: extend LORES off-grid fetch ownership to AGA (#317)" -- **NOT taken, it moves the AGA picture; the five floppy commits before it are; FringeCoder/AmigaCD_MiSTer `sync/floppy-flux-1230`; see "Sync 2026-12-30"** | 2026-12-30 |
+| ^ previous pin, superseded 2026-12-30 | | `cb3b250` "RTG blitter: fix wrong words in the widest copies, a possible hang, and its timing (#315)" -- **taken, clean; FringeCoder/AmigaCD_MiSTer#90; see "Sync 2026-12-27"** | 2026-12-27 |
 | ^ previous pin, superseded 2026-12-27 | | `375e344` "hide the $DC0000 RTC when the host selects CD32 (#313)" -- **ported in FringeCoder/AmigaCD_MiSTer#87; nothing newer on 2026-12-22** | 2026-12-19 |
 | ^ previous pin, superseded 2026-12-13 | | `7f34ec6` "Clean core-local Quartus compiler warnings (#306)" -- **RTL half taken, `Minimig.srf` not; see "Sync 2026-12-05"** -- FringeCoder/AmigaCD_MiSTer#80 | 2026-12-05 |
 | ^ previous pin, superseded 2026-12-05 | | `7a138eb` "rtg: commit the framebuffer base address as a whole on the low-word write (#304)" -- **both commits since `e559717` taken; see "Sync 2026-12-03"**. `e559717` was the 2026-11-22 sync, merged as FringeCoder/AmigaCD_MiSTer#73 | 2026-12-03 |
@@ -437,6 +439,44 @@ the new `a7_live` with A7 and restores the M bit's shadow (`preMmode`) with
 SR -- MSP/ISP are not in the vector, so a state saved with M set is wrong,
 which AmigaOS never does; save states stay refused on the 68030, with or
 without its MMU.
+
+## Sync 2026-12-30: IPF and SCP floppy images; AGA Denise change not taken
+
+Main_MiSTer `0d894524..089b77fa`. Taken with `-x`, no conflicts:
+
+- `4785f642` (#1497): IPF tracks play for their whole length in bits, and the
+  index comes at the start of the track. Up to 7 bits were lost at every
+  revolution. Stunt Car Racer, Cabal, Pipe Mania and Rings of Medusa need it.
+- `fd449f21` (#1497): the SCP reader no longer writes past the end of a block.
+- `9f8b9df4` (#1498): mount notices for slots 8 and up go out as 16 bits.
+  Slots 0-7 send the same byte as before.
+
+**`4785f642` needs the core half below. Upstream says the core goes first**: an
+older core adds two empty bit cells at the index, and the index now always
+arrives.
+
+Not taken: Mac, PC-8801 and Pentium-PC commits, `53a03139` (Mac LC IIe card),
+`5b573d38` (build script tweaks) and `f3af9d6d` (miniz changelog line endings).
+
+Minimig-AGA `cb3b250..484b1b90`. The five floppy commits of #316 are taken, no
+conflicts (`cd7b8c1f`, `c991b97e`, `934f7ad9`, `c8a492f0`, `cae11960`): the flux
+FIFO is emptied on a side change, the index word adds no bits, an empty FIFO
+gives no flux, SCP delays keep their transition, and the sync word behaves as
+Paula's. Upstream tested Agony, Lotus Turbo Challenge 2 and Bart vs. the Space
+Mutants (IPF) and Desert Dream (SCP) on hardware. The sync word change also
+applies to real drives on MiSTer Floppy. Added here: `tb_floppy_side.sv`, which
+fails on the version before the sync.
+
+**Not taken: `484b1b90` (#317)**, the OCS off-grid fetch path extended to AGA,
+for the left border of Absolute Inebriation on AGA. With it, our
+`tb_denise_scroll_copy.sv` fails 16 checks: on AGA LORES FMODE 0, a fetch 8
+pixels off the grid comes out one lores pixel early at every scroll. Without it
+all 185 pass. The OCS path has the same one pixel offset, and which of the two
+is right needs a pixel-exact reference (T28 in the core's
+`docs/core-accuracy-todo.md`). Its live BPLCON1 half is already here, in every
+FMODE. Reopen with an A1200 capture.
+
+The physical-disc fork (`ad2da723`) and both kblood forks have not moved.
 
 ## Sync 2026-12-27: NVRAM messages on screen, RTG blitter fix
 
