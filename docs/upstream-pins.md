@@ -129,6 +129,9 @@ re-applying at every sync that touches this file.
 `drive->tracks = lastTrack() + 1`. Upstream has `lastTrack() - firstTrack()`, one
 too few, so an SCP that ends at track 159 never delivers that track. Keep ours at
 a sync until upstream fixes it.
+`ipffile.cpp` has the same kind of patch: `lastTrack()` uses `m_maxCylinder + 1`
+and `fluxRead()` compares with `>`, or an IPF that ends at cylinder 79 loses
+tracks 157 to 159.
 
 ## Sync 2026-11-22: input, INI and MGL in; other cores, the core-dispatch refactor and the Chinon Akiko out
 
