@@ -822,7 +822,9 @@ void InsertFloppy(adfTYPE* drive, char* path)
 		menu_debugf("drive tracks: %u\n", drive->tracks);
 		menu_debugf("drive status: 0x%02X\n", drive->status);
 
-		drive->tracks = tmpFlux->lastTrack() - tmpFlux->firstTrack();		
+		// lastTrack() is a track number, not a count: an SCP that ends at track 159
+		// has 160. One short and ReadTrack() gives the last track the one before it.
+		drive->tracks = tmpFlux->lastTrack() + 1;
 		drive->sector_offset = 0;
 		drive->lastBit = 0xAAAA;
 		drive->track = 0;

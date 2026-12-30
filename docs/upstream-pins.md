@@ -125,6 +125,11 @@ the SNAC third tenant, and our OSD rows already exist.
 only on the target and makes the file unparseable by `syntax_check.sh`. It needs
 re-applying at every sync that touches this file.
 
+**Added 2026-12-30, a second one:** `minimig_fdd.cpp` `InsertFloppy()` sets
+`drive->tracks = lastTrack() + 1`. Upstream has `lastTrack() - firstTrack()`, one
+too few, so an SCP that ends at track 159 never delivers that track. Keep ours at
+a sync until upstream fixes it.
+
 ## Sync 2026-11-22: input, INI and MGL in; other cores, the core-dispatch refactor and the Chinon Akiko out
 
 Main_MiSTer `0827165..fb7d444`, Minimig-AGA `e47c345..e559717`, the
