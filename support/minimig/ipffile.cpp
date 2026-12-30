@@ -123,7 +123,8 @@ bool caps_init(void)
 
 
 uint32_t IPFFile::firstTrack() { return m_minCylinder * numHeads(); }
-uint32_t IPFFile::lastTrack() { return (m_maxCylinder * numHeads()) - 1; }
+// maxcylinder is the highest cylinder number, not a count
+uint32_t IPFFile::lastTrack() { return ((m_maxCylinder + 1) * numHeads()) - 1; }
 uint32_t IPFFile::numHeads() { return (m_maxHead - m_minHead) + 1; };
 
 // Converts the density value into 2us ticks at 28mhz that the amiga core uses
@@ -339,7 +340,7 @@ bool IPFFile::fluxRead(uint16_t* outputBuffer, uint32_t numWords) {
 	if (!fluxReady()) return false;
 
 	if (m_currentTrack < firstTrack()) return false;
-	if (m_currentTrack >= lastTrack()) return false;
+	if (m_currentTrack > lastTrack()) return false;
 
 	// Rewind!
 	if (m_rewindBuffer.size() == numWords) {
