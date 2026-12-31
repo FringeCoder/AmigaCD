@@ -863,6 +863,68 @@ the read share and posted writes the round-trip part of the write share,
 fill the queue and wait on the drain. What remains is the drain itself: a
 long through the SDRAM CPU port as one 32-bit slot instead of two words.
 
+## Step 7: the JIT behind the OSD option, 2026-12-31
+
+The ARM CPU option starts `/media/fat/armcpu-jit` (`tools/armuae`) if it is
+installed and `/media/fat/armcpu` (the interpreter) if not; the CPU row says
+"ARM 68020 JIT" or "ARM 68020". The core needs nothing new: one that answers
+`0xA5C1` at GET_VMODE word 8 also has the flat window and the chip RAM mirror
+(a9bdc89 is an ancestor of 2e5ce33). No kernel module: the window is mapped
+through `/dev/mem`. The JIT follows the interpreter's options and memory
+layout, and `test_armuae.py` checks both under qemu in CI. `-S` is new: an
+A500's slow RAM in ARM memory as well, 2.0 MIPS before it and 224 after.
+
+SysInfo, on the installed core (7315fbcc), 2026-12-31:
+
+| CPU | memory | MIPS | vs A600 |
+|---|---|---|---|
+| ARM 68020 JIT | A1200, 8 MB fast RAM | 166 | 301x |
+| ARM 68020 JIT | A1200, chip RAM only | 1.3 to 1.5 | 2.3x to 2.7x |
+| ARM 68020 JIT | A500, 512 KB slow RAM | 224 | 406x |
+
+The first line was taken with a file copy running on the same ARM core; the
+prototype gave 187 and 338x. The chip RAM only line was 3.07 MIPS and 5.6x
+with the build before the interrupt changes below and with `-R`; which of the
+two costs it is still open.
+
+In Dhrystones with 8 MB: 178,777 for the JIT's prototype, 7,862 for the core's
+68030, 7,223 for its 68020, 5,553 for the interpreter. Code and data in fast
+RAM run at the ARM's speed; what goes over the chip bus does not, so a program
+in chip RAM gains far less.
+
+**Four faults the games found,** all of them there with the JIT off (`-j 0`)
+as well:
+
+1. **Hard disk reads were corrupt.** Main raises DRQ before the sector data is
+   in the core (`ide.cpp`, "fast" reads), and the core holds the CPU's read
+   until it is. `proxy68k.v` gives such a cycle up after 2^16 enPhi1, ~9 ms,
+   and answers FFFF; the word is not taken, so the rest of the block shifts.
+   Main can be held up that long between the two calls. Reading an image
+   through the window with the SD card busy: 201 of 42,687 sectors wrong, each
+   with a read of over 9 ms; with the data sent before DRQ, 0 of 44,379. Main
+   now does that whenever the ARM CPU is on. It applies to the interpreter too.
+2. **A sleeping CPU woke up to 19 ms late.** The interrupt level is looked at
+   once per 2000 cycles, and Amiberry's STOP loop pays them out a few at a
+   time. AmigaDOS sleeps through the 3 ms between two head steps of a floppy,
+   so it stepped once a frame: Raiden took ~75 s to its title instead of ~38.
+   While the CPU is stopped, every turn now looks.
+3. **Interrupts lost in a polling loop.** A bus access takes ~0.6 us and cost
+   the emulated clock next to nothing, so code that waits on the hardware was
+   looked at every ~10 ms, always at the same point. Kickstart's insert-disk
+   screen polls between Disable() and Enable() and never saw the disk go in.
+   An access is now charged for, and a write to INTENA or INTREQ ends the
+   slice.
+4. **Network and USB slowed down** with the interpreter's `-R`, which moves
+   every interrupt and task onto the core Main keeps busy (median answer 142 ms
+   against 81 without the ARM CPU). The JIT only pins itself to core 0: 131 ms.
+
+**Do not `load_core` with a hand-started armuae or armcpu running:** Main only
+stops the one it started. A core load under a running one takes the bridge away
+in the middle of an access, and an unanswered bridge read stops the board.
+
+Not done: save states with the ARM CPU (refused, as before), a 68040 or FPU,
+the kernel module of step 6 as an option.
+
 ## Prior art: BigMig (raparici/BigMig-Emu68A9, read 2026-10-25 at 3d5d4d1)
 
 BigMig is this plan, built and shipping: the Minimig chipset in the fabric and
