@@ -1,8 +1,10 @@
 #!/bin/bash
 # armuae: Amiberry's 68k CPU core and 32-bit ARM JIT, on their own, for the
-# DE10-Nano's Cortex-A9. PROTOTYPE -- see docs/arm-cpu-plan.md, step 4.
+# DE10-Nano's Cortex-A9. See docs/arm-cpu-plan.md, steps 4 to 7.
 #
-#   ./build.sh            # fetch Amiberry, build armuae for the ARM
+#   ./build.sh            # fetch Amiberry, build armuae for the ARM; the
+#                         # stripped program is also left here as armcpu-jit,
+#                         # the name Main looks for: /media/fat/armcpu-jit
 #   ./build.sh bench      # also build the benchmark ROMs (needs m68k-linux-gnu-gcc)
 #
 # Amiberry is fetched at v5.7.4 (6d672cd), the last release whose 32-bit ARM
@@ -16,8 +18,7 @@
 #   override/    a target.h without Amiberry's front end
 #   stubs.cpp    the rest of the emulator, as far as the core reaches it
 #   armuae.cpp   the memory map, interrupts, the clock and main()
-#   patch_newcpu.py  keeps pissoff and natmem_offset within 4 KB of regs, where
-#                the JIT's [regs, #imm12] loads reach them
+#   patch_amiberry.py  two small changes to Amiberry itself; see there
 #
 # Toolchain: the repo's gcc-arm-10.2 (setup_default_toolchain.sh), as for Main.
 # No -DARM_HAS_DIV: the Cortex-A9 has no SDIV/UDIV, and a JIT built with it
@@ -28,17 +29,24 @@ WORK=${WORK:-$HOME/armuae-build}
 REPO_ROOT=$(cd "$HERE/../.." && pwd)
 TC=${TC:-$(ls -d "$REPO_ROOT"/gcc-arm-10.2-*/bin 2>/dev/null | head -1)}
 [ -n "$TC" ] || TC=$(ls -d "$REPO_ROOT"/../AmigaCD/gcc-arm-10.2-*/bin 2>/dev/null | head -1)
+[ -n "$TC" ] || TC=$(dirname "$(command -v arm-none-linux-gnueabihf-g++)")   # on PATH, as in CI
 T=$TC/arm-none-linux-gnueabihf
 AMIBERRY_COMMIT=6d672cd0727df7d0b075418876f49e1efd686f54
 
 mkdir -p "$WORK"
 if [ ! -d "$WORK/amiberry" ]; then
-	git clone -q https://github.com/BlitterStudio/amiberry.git "$WORK/amiberry"
-	git -C "$WORK/amiberry" checkout -q $AMIBERRY_COMMIT
-	python3 "$HERE/patch_newcpu.py" "$WORK/amiberry/src/newcpu.cpp"
+	# that one commit, and in place only once it is complete
+	rm -rf "$WORK/amiberry.new"
+	git init -q "$WORK/amiberry.new"
+	git -C "$WORK/amiberry.new" fetch -q --depth 1 https://github.com/BlitterStudio/amiberry.git $AMIBERRY_COMMIT
+	git -C "$WORK/amiberry.new" checkout -q FETCH_HEAD
+	mv "$WORK/amiberry.new" "$WORK/amiberry"
 fi
 SRC=$WORK/amiberry/src
 OBJ=$WORK/obj
+# an older tree may lack a patch, and objects do not track headers
+PATCHED=$(python3 "$HERE/patch_amiberry.py" "$SRC")
+if [ -n "$PATCHED" ]; then echo "$PATCHED"; rm -rf "$OBJ"; fi
 mkdir -p "$OBJ"
 
 CXXFLAGS="-std=c++17 -O3 -w -I$HERE/shim -I$HERE/override -I$SRC/include -I$SRC/threaddep -I$SRC/osdep \
@@ -49,14 +57,15 @@ CORE="newcpu.cpp newcpu_common.cpp readcpu.cpp cpudefs.cpp cpustbl.cpp cpuemu_0.
  jit/compemu.cpp jit/compstbl.cpp jit/compemu_fpp.cpp jit/compemu_support.cpp"
 export SRC OBJ CXXFLAGS
 export CXX=$T-g++
-echo $CORE | tr ' ' '\n' | xargs -P 8 -I{} bash -c \
+echo $CORE | tr ' ' '\n' | xargs -P "$(nproc)" -I{} bash -c \
 	'o=$OBJ/$(echo {} | tr / _ | sed s/.cpp$/.o/); [ $o -nt $SRC/{} ] && exit 0; $CXX $CXXFLAGS -c -o $o $SRC/{} || echo "FAILED {}"'
 for f in stubs armuae; do $CXX $CXXFLAGS -c -o "$OBJ/$f.glue.o" "$HERE/$f.cpp"; done
 $T-ar rcs "$OBJ/core.a" $(ls "$OBJ"/*.o | grep -v glue)
 $CXX -static -rdynamic -o "$WORK/armuae" "$OBJ/stubs.glue.o" "$OBJ/armuae.glue.o" \
 	-Wl,--whole-archive "$OBJ/core.a" -Wl,--no-whole-archive -lm
 $T-strip -o "$WORK/armuae.stripped" "$WORK/armuae"
-echo "built $WORK/armuae (stripped copy: armuae.stripped)"
+cp "$WORK/armuae.stripped" "$HERE/armcpu-jit"
+echo "built $WORK/armuae, and stripped $HERE/armcpu-jit"
 
 if [ "$1" = bench ]; then
 	cd "$HERE/bench"

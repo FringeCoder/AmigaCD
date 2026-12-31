@@ -133,6 +133,11 @@ a sync until upstream fixes it.
 and `fluxRead()` compares with `>`, or an IPF that ends at cylinder 79 loses
 tracks 157 to 159.
 
+**Added 2026-12-31, ours alone:** `ide.cpp` `read_send_block()` sends the sector
+data before it raises DRQ when `armcpu_wanted()`, also if the core offers fast
+reads. The ARM CPU's bus cycle gives up after ~9 ms, where a real CPU waits. See
+step 7 of [arm-cpu-plan.md](arm-cpu-plan.md). Keep it at a sync.
+
 ## Sync 2026-11-22: input, INI and MGL in; other cores, the core-dispatch refactor and the Chinon Akiko out
 
 Main_MiSTer `0827165..fb7d444`, Minimig-AGA `e47c345..e559717`, the

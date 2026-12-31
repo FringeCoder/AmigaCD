@@ -1,12 +1,18 @@
 // The ARM CPU option. MEASUREMENT BUILD -- see docs/arm-cpu-plan.md.
 //
-// tools/armcpu runs the 68000 family on the ARM (Musashi) and drives the
-// Amiga's bus through the core's bus proxy; Main only decides when it runs.
-// It is a separate process, not a thread of Main, for two reasons: it takes
-// ARM core 0 for itself (-R moves interrupts and tasks to core 1, where Main
-// lives anyway), and whatever way it ends it gives the bus back to the fx68k
-// on its own (atexit and fatal-signal handlers in armcpu.c), so a Main that
-// crashes or is replaced cannot leave the Amiga held.
+// A 68020 runs on the ARM and drives the Amiga's bus through the core's bus
+// proxy; Main only decides when it runs. There are two programs for it, and
+// both take the same settings:
+//   /media/fat/armcpu-jit  tools/armuae, Amiberry's JIT: ~23 times a 68030
+//                          in SysInfo. Used when it is installed.
+//   /media/fat/armcpu      tools/armcpu, an interpreter (Musashi): slower than
+//                          the core's own 68020. Used when the JIT is not.
+// It is a separate process, not a thread of Main, for two reasons. It takes
+// ARM core 0, away from Main (the interpreter for itself: its -R moves
+// interrupts and tasks to core 1, where Main lives anyway). And whatever way it
+// ends it gives the bus back to the fx68k on its own (atexit and fatal-signal
+// handlers in both), so a Main that crashes or is replaced cannot leave the
+// Amiga held.
 //
 // The core is told "68000" while the ARM CPU is selected (minimig_ConfigCPU):
 // the proxy replaces the fx68k's pins, so it only works on that path.
@@ -29,12 +35,18 @@
 #include "../../user_io.h"
 #include "../../spi.h"
 
+static const char *const ARMCPU_JIT = "/media/fat/armcpu-jit";
 static const char *const ARMCPU_BIN = "/media/fat/armcpu";
 static const char *const ARMCPU_PID = "/tmp/armcpu.pid";
 static const char *const ARMCPU_LOG = "/tmp/armcpu.log";
 
 // Word 8 of UIO_GET_VMODE on a core with the bus proxy (hps_ext.v).
 #define ARMCPU_PROXY_MAGIC 0xA5C1
+
+bool armcpu_has_jit()
+{
+	return !access(ARMCPU_JIT, X_OK);
+}
 
 bool armcpu_core_has_proxy()
 {
@@ -62,7 +74,7 @@ bool armcpu_core_has_proxy()
 			       has_proxy ? "has" : "does not have", w);
 		}
 	}
-	return has_proxy && !access(ARMCPU_BIN, X_OK);
+	return has_proxy && (armcpu_has_jit() || !access(ARMCPU_BIN, X_OK));
 }
 
 bool armcpu_wanted()
@@ -98,7 +110,7 @@ static pid_t armcpu_pid()
 	fclose(f);
 	if (pid <= 0) return 0;
 
-	// still that process, and still armcpu
+	// still that process, and still armcpu (or armcpu-jit)
 	char path[64], cmd[256] = {};
 	snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
 	FILE *c = fopen(path, "r");
@@ -138,7 +150,14 @@ static void armcpu_start()
 	// everywhere but on a CD32: its cd.device gives Akiko MEMF_PUBLIC
 	// buffers, which must be chip RAM for Akiko's DMA, so there the board
 	// goes behind chip RAM (-B) and only takes what chip RAM cannot.
-	const char *fast_order = amigacd_system() == AMIGACD_SYS_CD32 ? "-B" : "-P";
+	const bool cd32 = amigacd_system() == AMIGACD_SYS_CD32;
+	const char *fast_order = cd32 ? "-B" : "-P";
+	const bool jit = armcpu_has_jit();
+	// The machine's slow RAM (memory bits 3-2, in 512 KB): the JIT keeps it in
+	// ARM memory as well, for an A500 that has no fast RAM. The core keeps its
+	// own, unused behind it.
+	char slow_kb[8];
+	snprintf(slow_kb, sizeof(slow_kb), "%d", ((minimig_config.memory >> 2) & 0x03) * 512);
 
 	// Two forks, so the process armcpu runs in is no child of Main's to reap.
 	pid_t first = fork();
@@ -170,15 +189,24 @@ static void armcpu_start()
 
 		int fd = open(ARMCPU_LOG, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
-		// -f: armcpu's own guard looks for "lwbridge" in the core's path.
+		// -f: their own guard looks for "lwbridge" in the core's path.
 		// armcpu_core_has_proxy() has asked the core itself, which is the
-		// check that guard stands in for.
+		// check that guard stands in for. A core that answers also has the
+		// flat window and the chip RAM mirror the JIT needs: AmigaCD_MiSTer
+		// a9bdc89 (both) is an ancestor of 2e5ce33 (the answer).
+		//
+		// The JIT: -j its translation cache in KB, -E the CD32's extended
+		// ROM from a copy in ARM memory. No -R: see armuae.cpp.
+		if (jit)
+			execl(ARMCPU_JIT, "armcpu-jit", "-b", "-f", fast_order, "-F", fast_mb, "-S", slow_kb,
+			      "-C", "68020", "-j", "8192", "-t", "0", "-q", "-r", rom,
+			      cd32 ? "-E" : (char *)NULL, (char *)NULL);
 		execl(ARMCPU_BIN, "armcpu", "-f", "-c", "0", "-R", fast_order, "-m", "6", "-F", fast_mb,
 		      "-C", "68020", "-t", "0", "-q", "-r", rom, (char *)NULL);
 		_exit(127);
 	}
 	waitpid(first, NULL, 0);
-	printf("armcpu: started on %s, fast RAM %s MB (%s)\n", rom, fast_mb, fast_order);
+	printf("armcpu: %s started on %s, fast RAM %s MB (%s)\n", jit ? "the JIT" : "the interpreter", rom, fast_mb, fast_order);
 }
 
 void armcpu_sync()

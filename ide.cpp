@@ -17,6 +17,7 @@
 #include "support/minimig/minimig_hdd.h"
 #include "support/minimig/minimig_config.h"
 #include "support/minimig/minimig_a2065.h"
+#include "support/minimig/minimig_armcpu.h"
 #include "support/minimig/fmv.h"
 #include "spi.h"
 #include "user_io.h"
@@ -986,7 +987,12 @@ static int read_send_block(ide_config *ide)
 	ide->regs.status = ATA_STATUS_RDP | ATA_STATUS_RDY | ATA_STATUS_DRQ | ATA_STATUS_IRQ;
 	if (!ide->regs.sector_count) ide->regs.status |= ATA_STATUS_END;
 
-	if (ide->regs.io_fast)
+	// Fast: DRQ goes up before the data is there, and the core holds the CPU's
+	// read until it is. The ARM CPU's bus cycle gives up after ~9 ms and reads
+	// FFFF without taking the word, which shifts the rest of the block, and
+	// Main can be held up for longer than that between the two calls. So with
+	// the ARM CPU the data goes first.
+	if (ide->regs.io_fast && !armcpu_wanted())
 	{
 		ide_set_regs(ide);
 		ide_send_data(buf, cnt * 256);

@@ -9304,7 +9304,7 @@ void HandleUI(void)
 		// a core that has the bus proxy: after the machine's own CPUs, and on
 		// the 68000 machines the only other one, so the row is live there too.
 		strcpy(s, " CPU      : ");
-		if (armcpu_wanted()) strcat(s, "ARM 68020");
+		if (armcpu_wanted()) strcat(s, armcpu_has_jit() ? "ARM 68020 JIT" : "ARM 68020");
 		else
 		{
 			strcat(s, ((minimig_config.cpu & 0x23) == 0x23) ? "68EC020" : ((minimig_config.cpu & 0x23) == 0x22) ? "68EC030" : config_cpu_msg[minimig_config.cpu & 0x03]);

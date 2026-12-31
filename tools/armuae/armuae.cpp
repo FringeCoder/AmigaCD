@@ -10,8 +10,14 @@
 //   armuae -r rom [-C 68000|68020|68030|68040|68060] [-j KB] [-t s] [-a addr]
 //
 // -b runs it on the MiSTer's real Amiga instead (bridge mode, below). Only a
-// core with the flat window can take it: one installed under a path holding
-// "lwbridge-flat" (AmigaCD_MiSTer claude/lwbridge-echo 628d728 or later).
+// core with the flat window can take it. Started by hand, armuae looks for
+// "lwbridge-flat" in the running core's path; Main, which starts it for the
+// OSD's ARM CPU option (support/minimig/minimig_armcpu.cpp), asks the core
+// itself and passes -f. The options Main uses mean what armcpu's do: -F MB
+// (the fast RAM board, 0 for none), -P or -B (the board ahead of slow RAM or
+// behind chip RAM in exec's list), -q. Its own: -S KB (slow RAM in ARM memory
+// as well) and -E (the CD32's extended ROM from a copy in ARM memory).
+// -d file: a plain file stands in for the bridge (test_armuae.py).
 //
 // -j sets the JIT's translation cache (0: interpreter). -a names a long
 // the ROM's program counts in, reported per second; -v a long to print at
@@ -36,6 +42,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <time.h>
+#include <sched.h>
 
 // ---- the memory map: one flat 16 MB block --------------------------------------
 #define NATMEM_SIZE (16 << 20)
@@ -51,7 +58,7 @@ static inline uae_u16 ld16(void *p) { return __builtin_bswap16(*(volatile uae_u1
 static inline uae_u32 ld32(void *p) { return __builtin_bswap32(*(volatile uae_u32 *)p); }
 static inline void st16(void *p, uae_u16 v) { *(volatile uae_u16 *)p = __builtin_bswap16(v); }
 static inline void st32(void *p, uae_u32 v) { *(volatile uae_u32 *)p = __builtin_bswap32(v); }
-// natmem_offset lives in newcpu.cpp, beside regs (patch_newcpu.py)
+// natmem_offset lives in newcpu.cpp, beside regs (patch_amiberry.py)
 size_t natmem_reserved_size;
 bool canbang = true;
 bool jit_direct_compatible_memory = true;
@@ -76,7 +83,8 @@ static void REGPARAM2 rom_bput(uaecptr, uae_u32) { }
 
 static uae_u32 REGPARAM2 io_get(uaecptr) { return 0; }
 static void REGPARAM2 io_put(uaecptr, uae_u32) { }
-static uae_u8 *REGPARAM2 io_xlate(uaecptr a) { fprintf(stderr, "armuae: code or pointer into I/O at %06x\n", a); return natmem_offset + (a & 0xFFFFFF); }
+static int quiet;                     // -q
+static uae_u8 *REGPARAM2 io_xlate(uaecptr a) { if (!quiet) fprintf(stderr, "armuae: code or pointer into I/O at %06x\n", a); return natmem_offset + (a & 0xFFFFFF); }
 static int REGPARAM2 io_check(uaecptr, uae_u32) { return 0; }
 
 static addrbank ram_bank = {
@@ -101,8 +109,8 @@ addrbank dummy_bank, kickmem_bank, rtarea_bank, a3000lmem_bank, a3000hmem_bank, 
 // natmem is the core's flat window, the full HPS-to-FPGA bridge at ARM
 // physical 0xC0000000, where every access is a cycle on the 68k's bus: chip
 // RAM, slow RAM, the custom chips and the CIAs are what the machine has, at
-// their own addresses. Two pieces are mapped over it in ARM memory: an 8 MB
-// fast RAM at $200000, offered by autoconfig as armcpu's board is, and a copy
+// their own addresses. Two pieces are mapped over it in ARM memory: the fast
+// RAM board, where autoconfig puts it, and a copy
 // of the Kickstart at $F80000 (the core serves the same ROM at $000000 while
 // the overlay is on). armcpu_bridge's control registers, on the lightweight
 // bridge, take the bus (OWN, with FAST and FASTW), give the RESET instruction
@@ -137,6 +145,12 @@ static int bridge;                    // -b
 static unsigned bmode = 6;            // FAST and FASTW (and MIRROR, with the shadow)
 static int shadow = 1;                // -n: chip RAM through the window, as before step 5
 static uae_u8 *shadow_rw, *chipwin;   // writable views of the shadow and of the window's chip RAM
+static int winfd = -1;                // what the window is mapped from: /dev/armwin, /dev/mem or -d's file
+static off_t win_base = HF_BASE, shd_base = SHADOW_PHYS;
+// Chip RAM's real size, less one. The FAST path answers all of $000000-$1FFFFF
+// whatever the machine has, but the chip bus wraps at the real size, as Agnus
+// does, and Kickstart sizes chip RAM by looking for that wrap (armcpu.c).
+static uae_u32 chip_mask = CHIP_SIZE - 1;
 // Step 6: with tools/armuae/kmod's armwin.ko loaded, the window and the
 // shadow's write view are mapped through /dev/armwin as Device memory, so
 // the ARM posts its stores instead of waiting on each (/dev/mem makes them
@@ -154,12 +168,26 @@ static uae_u32 n_resync, n_segv_st;
 static volatile uae_u32 *ctl;
 static int owning;
 
-// armcpu's fast RAM board: 8 MB Zorro II, first in the autoconfig chain
+// armcpu's fast RAM board: Zorro II, first in the autoconfig chain, -F MB
 static uae_u8 ac_rom[16] = { 0xE0, 0x01, 0x80, 0x00, 0x07, 0xDB };
-static int ac_mine = 1;
+static int ac_mine;                   // the board is the one at $E80000
 static uae_u8 ac_lo;
-static uae_u32 fast_base = 0xFFFFFFFF;
+static uae_u32 fast_size = 8 << 20;   // 0: no board
+static uae_u32 fast_base = 0xFFFFFFFF; // where autoconfig put it
+static int fast_fd = -1;              // its memory, kept over a RESET as real RAM is
+static uae_u8 *fast_rw;               // a writable view of it, wherever it is mapped
+// Its place in exec's memory list, as armcpu has it. The MemHeader built at
+// the board's base carries ln_Pri at +9: -P makes it 5 (ahead of slow RAM), -B
+// -20 (behind chip RAM's -10), for a CD32, whose cd.device gives Akiko plain
+// MEMF_PUBLIC buffers that its DMA can only reach in chip RAM. armcpu changes
+// the byte as it is written; here the JIT writes the board directly, so its
+// first page is read-only until the header is in the list, and on_segv makes
+// each store there.
+static int fast_pri;                  // 0: as Kickstart sets it
+static int fast_armed;                // the first page is read-only
 
+static void fast_config(uae_u32 base);
+static void fast_unmap(void);
 static uae_u32 ac_nibble(uaecptr a)
 {
 	uae_u32 o = a & 0xFF;
@@ -179,10 +207,8 @@ static void REGPARAM2 ac_bput(uaecptr a, uae_u32 v)
 	switch (a & 0xFF) {
 	case 0x4A: ac_lo = (v >> 4) & 0x0F; break;
 	case 0x48:
-		fast_base = ((uae_u32)((v >> 4) & 0x0F) << 20) | ((uae_u32)ac_lo << 16);
 		ac_mine = 0;
-		if (fast_base != 0x200000)
-			fprintf(stderr, "armuae: fast RAM configured at %06x, mapped at $200000 only\n", fast_base);
+		fast_config(((uae_u32)((v >> 4) & 0x0F) << 20) | ((uae_u32)ac_lo << 16));
 		break;
 	case 0x4C: ac_mine = 0; break;          // shut up
 	}
@@ -190,9 +216,46 @@ static void REGPARAM2 ac_bput(uaecptr a, uae_u32 v)
 static void REGPARAM2 ac_wput(uaecptr a, uae_u32 v) { ac_bput(a, v >> 8); }
 static void REGPARAM2 ac_lput(uaecptr a, uae_u32 v) { ac_bput(a, v >> 24); }
 
+// The interrupt level is looked at once a slice, and a slice is counted in
+// the cycles compiled code says it spent. A bus access costs it hardly any and
+// takes the ARM ~0.6 us, so code that waits on the hardware got a slice every
+// ~10 ms, always at the same point of its loop: Kickstart 3.1's insert-disk
+// screen, polling between Disable() and Enable(), never saw an interrupt
+// again (2026-12-31). So an I/O access is charged BUS_COST, and a write to
+// INTENA or INTREQ ends the slice at the end of the block, as Amiberry's own
+// INTENA write has the level looked at again.
+#define BUS_COST (100 * CYCLE_UNIT)
+static void slice_now(void) { nextevent = currcycle; if (pissoff > 0) pissoff = 0; pissoff--; }
+// A long at an odd word address is two word cycles, as on the 68000's bus. As
+// one ARM access it would trap, and the kernel's fixup does it byte by byte:
+// four cycles, each of which a register (the IDE data port) takes for its own.
+static uae_u32 REGPARAM2 wio_lget(uaecptr a)
+{
+	pissoff -= BUS_COST;
+	if (!(a & 2)) return ram_lget(a);
+	uae_u32 hi = ram_wget(a);
+	return (hi << 16) | ram_wget(a + 2);
+}
+static uae_u32 REGPARAM2 wio_wget(uaecptr a) { pissoff -= BUS_COST; return ram_wget(a); }
+static uae_u32 REGPARAM2 wio_bget(uaecptr a) { pissoff -= BUS_COST; return ram_bget(a); }
+static inline void wio_wrote(uaecptr a, int size)
+{
+	pissoff -= BUS_COST;
+	uae_u32 r = a & 0xFFF;                // INTENA $09A, INTREQ $09C
+	if ((a & 0xFF0000) == 0xDF0000 && r < 0x09E && r + size > 0x09A) slice_now();
+}
+static void REGPARAM2 wio_lput(uaecptr a, uae_u32 v)
+{
+	if (!(a & 2)) ram_lput(a, v);
+	else { ram_wput(a, v >> 16); ram_wput(a + 2, v & 0xFFFF); }
+	wio_wrote(a, 4);
+}
+static void REGPARAM2 wio_wput(uaecptr a, uae_u32 v) { ram_wput(a, v); wio_wrote(a, 2); }
+static void REGPARAM2 wio_bput(uaecptr a, uae_u32 v) { ram_bput(a, v); wio_wrote(a, 1); }
+
 static addrbank wio_bank = {       // the window, through functions: I/O
-	ram_lget, ram_wget, ram_bget, ram_lput, ram_wput, ram_bput,
-	io_xlate, io_check, NULL, _T("wio"), _T("bus I/O"), ram_lget, ram_wget,
+	wio_lget, wio_wget, wio_bget, wio_lput, wio_wput, wio_bput,
+	io_xlate, io_check, NULL, _T("wio"), _T("bus I/O"), wio_lget, wio_wget,
 	ABFLAG_IO, S_READ, S_WRITE
 };
 static addrbank wram_bank = {      // the window, direct: chip and slow RAM
@@ -212,24 +275,24 @@ static addrbank ac_bank = {        // autoconfig: the board, then whatever follo
 };
 
 // chip RAM through the shadow: reads from natmem (the shadow), writes to both
-static uae_u32 REGPARAM2 shd_lget(uaecptr a) { return ld32((uae_u32 *)(natmem_offset + (a & (CHIP_SIZE - 1)))); }
-static uae_u32 REGPARAM2 shd_wget(uaecptr a) { return ld16((uae_u16 *)(natmem_offset + (a & (CHIP_SIZE - 1)))); }
-static uae_u32 REGPARAM2 shd_bget(uaecptr a) { return natmem_offset[a & (CHIP_SIZE - 1)]; }
+static uae_u32 REGPARAM2 shd_lget(uaecptr a) { return ld32((uae_u32 *)(natmem_offset + (a & chip_mask))); }
+static uae_u32 REGPARAM2 shd_wget(uaecptr a) { return ld16((uae_u16 *)(natmem_offset + (a & chip_mask))); }
+static uae_u32 REGPARAM2 shd_bget(uaecptr a) { return natmem_offset[a & chip_mask]; }
 static void REGPARAM2 shd_lput(uaecptr a, uae_u32 v)
 {
-	a &= CHIP_SIZE - 1;
+	a &= chip_mask;
 	st32((uae_u32 *)(chipwin + a), v);
 	st32((uae_u32 *)(shadow_rw + a), v);
 }
 static void REGPARAM2 shd_wput(uaecptr a, uae_u32 v)
 {
-	a &= CHIP_SIZE - 1;
+	a &= chip_mask;
 	st16((uae_u16 *)(chipwin + a), v);
 	st16((uae_u16 *)(shadow_rw + a), v);
 }
 static void REGPARAM2 shd_bput(uaecptr a, uae_u32 v)
 {
-	a &= CHIP_SIZE - 1;
+	a &= chip_mask;
 	chipwin[a] = (uae_u8)v;
 	shadow_rw[a] = (uae_u8)v;
 }
@@ -245,7 +308,11 @@ static void REGPARAM2 chip_bput(uaecptr a, uae_u32 v) { if (shadow) shd_bput(a, 
 // The overlay is the ARM's to give, as in armcpu: this machine's chipset does
 // not put the ROM back at $000000 for the RESET line (measured: after the
 // pulse, $4 reads chip RAM). While it is on, reads of $000000-$07FFFF come
-// from the ROM copy and writes go to chip RAM; CIA-A's PA0 turns it off.
+// from the ROM copy and writes go to chip RAM. The first write to CIA-A turns
+// it off until the next reset, whatever the register or the value, as the
+// core's own does (minimig.v, reg ovl) -- not PRA bit 0 through DDRA, as
+// Gary has it: the CD32's extended ROM writes $FD to PRA, which on that
+// reading put the ROM back over chip RAM (armcpu.c, 2026-11-27).
 static uae_u8 *rom_copy(uaecptr a) { return natmem_offset + 0xF80000 + (a & 0x7FFFF); }
 static uae_u32 REGPARAM2 ovl_lget(uaecptr a) { return ld32((uae_u32 *)rom_copy(a)); }
 static uae_u32 REGPARAM2 ovl_wget(uaecptr a) { return ld16((uae_u16 *)rom_copy(a)); }
@@ -258,32 +325,25 @@ static addrbank ovl_bank = {
 };
 static void map(addrbank *b, uae_u32 start, uae_u32 size);
 static int ovl = 1;
-static uae_u8 cia_pra, cia_ddra;
 static addrbank *chip_ram_bank = &wram_bank;   // what the overlay gives way to (-c: counted)
 static void set_ovl(int on)
 {
 	ovl = on;
 	map(on ? &ovl_bank : chip_ram_bank, 0x000000, 0x080000);
 }
-static void cia_track(uaecptr a, uae_u8 v)
+static void cia_track(uaecptr a)
 {
-	if ((a & 0xFF0000) != 0xBF0000 || (a & 0x1001) != 0x0001) return;   // CIA-A, odd byte
-	switch ((a >> 8) & 15) {
-	case 0: cia_pra  = v; break;
-	case 2: cia_ddra = v; break;
-	default: return;
-	}
-	int on = !((cia_ddra & 1) && !(cia_pra & 1));
-	if (on != ovl) set_ovl(on);
+	if (ovl && (a & 0xFF0000) == 0xBF0000 && (a & 0x1001) == 0x0001) set_ovl(0);   // CIA-A, odd byte
 }
-static void REGPARAM2 cia_bput(uaecptr a, uae_u32 v) { ram_bput(a, v); cia_track(a, (uae_u8)v); }
-static void REGPARAM2 cia_wput(uaecptr a, uae_u32 v) { ram_wput(a, v); cia_track(a + 1, (uae_u8)v); }
-static void REGPARAM2 cia_lput(uaecptr a, uae_u32 v) { ram_lput(a, v); cia_track(a + 1, (uae_u8)(v >> 16)); cia_track(a + 3, (uae_u8)v); }
+static void REGPARAM2 cia_bput(uaecptr a, uae_u32 v) { wio_bput(a, v); cia_track(a); }
+static void REGPARAM2 cia_wput(uaecptr a, uae_u32 v) { wio_wput(a, v); cia_track(a + 1); }
+static void REGPARAM2 cia_lput(uaecptr a, uae_u32 v) { wio_lput(a, v); cia_track(a + 1); }
 // DEBUG: CIA-A's ICR and SDR as the CPU reads them, on change (the keyboard)
 static uae_u32 n_icra_rd;
 static uae_u32 REGPARAM2 cia_bget(uaecptr a)
 {
-	uae_u32 v = ram_bget(a);
+	uae_u32 v = wio_bget(a);
+	if (quiet) return v;
 	static int n_icr;
 	if ((a & 0xFFFFFF) == 0xBFED01) n_icra_rd++;
 	if ((a & 0xFFFFFF) == 0xBFED01 && ((v & 8) || n_icr < 5)) { n_icr++; fprintf(stderr, "ICR %02x\n", v); }
@@ -291,8 +351,8 @@ static uae_u32 REGPARAM2 cia_bget(uaecptr a)
 	return v;
 }
 static addrbank ciaw_bank = {
-	ram_lget, ram_wget, cia_bget, cia_lput, cia_wput, cia_bput,
-	io_xlate, io_check, NULL, _T("cia"), _T("CIA"), ram_lget, ram_wget,
+	wio_lget, wio_wget, cia_bget, cia_lput, cia_wput, cia_bput,
+	io_xlate, io_check, NULL, _T("cia"), _T("CIA"), wio_lget, wio_wget,
 	ABFLAG_IO, S_READ, S_WRITE
 };
 
@@ -335,6 +395,7 @@ static addrbank cnt_cia_bank = {
 	ABFLAG_IO, S_READ, S_WRITE
 };
 
+// however the run ends, the bus goes back to the fx68k
 static void release_bus(void)
 {
 	dsb();
@@ -348,9 +409,8 @@ static void bus_reset_pulse(void)
 	ctl[1] = CTRL_OWN | bmode | CTRL_RESET;
 	usleep(20);
 	ctl[1] = CTRL_OWN | bmode;
-	ac_mine = 1;
-	fast_base = 0xFFFFFFFF;
-	cia_pra = cia_ddra = 0;
+	fast_unmap();
+	ac_mine = fast_size != 0;
 	set_ovl(1);
 }
 
@@ -404,6 +464,62 @@ static void map(addrbank *b, uae_u32 start, uae_u32 size)
 		}
 }
 
+// the window (back) at its own address, through functions
+static void map_window(uae_u32 start, uae_u32 size)
+{
+	if (mmap(natmem_offset + start, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, winfd, win_base + start) == MAP_FAILED) {
+		perror("armuae: mmap window");
+		exit(1);
+	}
+	map(&wio_bank, start, size);
+}
+
+// autoconfig has placed the board
+static void fast_config(uae_u32 base)
+{
+	if (base < 0x200000 || base + fast_size > 0xA00000) {
+		fprintf(stderr, "armuae: fast RAM configured at %06x: not a place for it, left out\n", base);
+		return;
+	}
+	if (mmap(natmem_offset + base, fast_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fast_fd, 0) == MAP_FAILED) {
+		perror("armuae: mmap fast RAM");
+		exit(1);
+	}
+	fast_base = base;
+	map(&fast_bank, base, fast_size);
+	if (fast_pri) {
+		memset(fast_rw, 0, 32);        // no header left from before a RESET
+		mprotect(natmem_offset + base, 4096, PROT_READ);
+		fast_armed = 1;
+	}
+	if (!quiet) printf("armuae: fast RAM, %u MB, at %06x\n", fast_size >> 20, base);
+}
+
+static void fast_unmap(void)
+{
+	if (fast_base == 0xFFFFFFFF) return;
+	map_window(fast_base, fast_size);
+	fast_base = 0xFFFFFFFF;
+	fast_armed = 0;
+}
+
+// a store to the board's first page while it is read-only (on_segv)
+static void fast_store(uae_u32 off, uae_u32 v, int size)
+{
+	for (int i = 0; i < size; i++)
+		fast_rw[off + i] = off + i == 9 ? (uae_u8)fast_pri : (uae_u8)(v >> (8 * (size - 1 - i)));
+}
+
+// Every slice while the page is read-only: once the MemHeader is linked
+// (ln_Succ, ln_Type NT_MEMORY, our ln_Pri), the page is plain RAM again.
+static void fast_check(void)
+{
+	if (ld32(fast_rw) && fast_rw[8] == 10 && fast_rw[9] == (uae_u8)fast_pri) {
+		mprotect(natmem_offset + fast_base, 4096, PROT_READ | PROT_WRITE);
+		fast_armed = 0;
+	}
+}
+
 addrbank *get_mem_bank_real(uaecptr a) { return &get_mem_bank(a); }
 bool memory_address_space_rebuild_needed(void) { return false; }
 void memory_clear(void) { }
@@ -430,7 +546,17 @@ void wait_cpu_cycle_write_ce020(uaecptr, int, uae_u32) { }
 
 // ---- interrupts: the level Paula asks for (none, without a chipset) -------------
 static int ipl_now;
-int intlev(void) { return ipl_now; }
+// As it is now, not as the last slice saw it: the handler may have cleared it
+// since, and Disable() may have come in between.
+int intlev(void)
+{
+	if (!bridge) return ipl_now;
+	// three bits from another clock: believe them once two reads agree
+	dsb();
+	uae_u32 a = ctl[3] & 7, b;
+	for (int i = 0; i < 4 && (b = ctl[3] & 7) != a; i++) a = b;
+	return a;
+}
 void intlev_ack(int) { }
 bool INTREQ_0(uae_u16) { return false; }
 void INTREQ_f(uae_u16) { }
@@ -488,8 +614,11 @@ static void slice(void)
 			n_resync++;
 		}
 	}
-	doint();                              // a level change becomes SPCFLAG_INT
-	if (since(&t_last) >= 1.0) {
+	if (fast_armed) fast_check();
+	// Taken before the next block runs. doint() would have it wait one more
+	// (SPCFLAG_DOINT), which may be the Disable() of the next round.
+	if (ipl_now > regs.intmask || ipl_now == 7) set_special(SPCFLAG_INT);
+	if (!quiet && since(&t_last) >= 1.0) {
 		uae_u32 n = count_addr ? ld32((uae_u32 *)(natmem_offset + count_addr)) : 0;
 		printf("  %5.1f s: PC %08x, count %u (+%u/s)\n", since(&t0), m68k_getpc(), n, (n - n_last));
 		if (ctl) {
@@ -530,8 +659,17 @@ void clear_events(void) { events_schedule(); }
 // As events.cpp has it: time is paid out of pissoff, the budget compiled code
 // counts down between calls (they call with 0 and leave the debt in pissoff).
 // Only when it runs out does the clock move, by what was spent.
+//
+// A stopped CPU has nothing else to do than look for its interrupt, so there
+// every call is a slice. STOP's loop pays 4 * cpucycleunit a turn, which made a
+// slice of it 19 ms: AmigaDOS, asleep until its 3 ms head step timer, moved
+// the floppy's head once a frame (2026-12-31, Raiden).
 void do_cycles_slow(int cycles)
 {
+	if (regs.stopped) {
+		slice();
+		return;
+	}
 	if ((pissoff -= cycles) >= 0)
 		return;
 	cycles = -pissoff;
@@ -584,20 +722,31 @@ static void on_segv(int, siginfo_t *si, void *uc)
 	ucontext_t *u = (ucontext_t *)uc;
 #ifdef __arm__
 	uae_u8 *fa = (uae_u8 *)si->si_addr;
-	if (shadow && fa >= natmem_offset && fa < natmem_offset + CHIP_SIZE) {
+	int in_chip = shadow && fa >= natmem_offset && fa < natmem_offset + CHIP_SIZE;
+	int in_fast = fast_armed && fa >= natmem_offset + fast_base && fa < natmem_offset + fast_base + 4096;
+	if (in_chip || in_fast) {
 		unsigned long *r = &u->uc_mcontext.arm_r0;     // r0-r15, in order
 		uae_u32 op = *(uae_u32 *)u->uc_mcontext.arm_pc;
 		uaecptr a = (uaecptr)(fa - natmem_offset);
-		int rd = (op >> 12) & 15, done = 0;
+		int rd = (op >> 12) & 15, size = 0, done = 0;
+		uae_u32 v = 0;
 		if (!((op >> 20) & 1) && rd != 15) {            // a store, not of the PC
 			if (((op >> 25) & 7) == 0 && ((op >> 5) & 3) == 1) {          // STRH
-				shd_wput(a, __builtin_bswap16((uae_u16)r[rd])); done = 1;
+				size = 2; v = __builtin_bswap16((uae_u16)r[rd]);
 			}
 			else if (((op >> 25) & 7) == 2 || ((op >> 25) & 7) == 3) {  // STR, STRB
-				if ((op >> 22) & 1) shd_bput(a, (uae_u8)r[rd]);
-				else shd_lput(a, __builtin_bswap32((uae_u32)r[rd]));
-				done = 1;
+				if ((op >> 22) & 1) { size = 1; v = (uae_u8)r[rd]; }
+				else { size = 4; v = __builtin_bswap32((uae_u32)r[rd]); }
 			}
+		}
+		if (in_fast && size) {
+			fast_store(a - fast_base, v, size);
+			u->uc_mcontext.arm_pc += 4;
+			return;
+		}
+		if (in_chip && size) {
+			if (size == 1) shd_bput(a, v); else if (size == 2) shd_wput(a, v); else shd_lput(a, v);
+			done = 1;
 		}
 		if (done) {
 			void *pc = (void *)u->uc_mcontext.arm_pc;
@@ -635,13 +784,57 @@ static void on_where(int)
 	backtrace_symbols_fd(bt, backtrace(bt, 32), 2);
 }
 
+// Chip RAM's size, over the chip bus (no FAST), as armcpu.c's chip_probe has it
+static uae_u32 chip_probe(void)
+{
+	const uae_u32 t = 0x00F000;           // clear of $0-$107, which exec reads at boot
+	#define P16(a) (natmem_offset + (a))
+	ctl[1] = CTRL_OWN;
+	*(volatile uae_u8 *)P16(0xBFE201) = 0x03;   // the overlay off, as Kickstart does before it sizes
+	*(volatile uae_u8 *)P16(0xBFE001) = 0x00;
+	for (int k = 3; k >= 1; k--) st16(P16(t + k * 0x80000), (uae_u16)(0xA500 + k));
+	st16(P16(t), 0x5AA5);
+	dsb();
+	uae_u32 size = 0x200000;
+	for (int k = 1; k < 4; k++)
+		if (ld16(P16(t + k * 0x80000)) != (uae_u16)(0xA500 + k)) { size = k * 0x80000; break; }
+	#undef P16
+	if (size == 0x180000) size = 0x200000;  // not a size chip RAM comes in
+	dsb();
+	ctl[1] = CTRL_OWN | bmode;
+	return size;
+}
+
+// exec's memory list as the 68k sees it: ExecBase at $4, MemList at +$142
+static void print_memlist(void)
+{
+	uae_u32 eb = memory_get_long(4);
+	if (!eb || (eb & 1) || eb >= 0xF80000) return;
+	uae_u32 node = memory_get_long(eb + 0x142);
+	printf("  exec memory list (ExecBase %06x):\n", eb);
+	for (int i = 0; i < 8 && node && !(node & 1) && node < 0xD80000 && memory_get_long(node); i++) {
+		printf("    %06x attr %04x pri %4d  %06x-%06x  free %7u\n", node, memory_get_word(node + 0x0E),
+		       (signed char)memory_get_byte(node + 9), memory_get_long(node + 0x14),
+		       memory_get_long(node + 0x18), memory_get_long(node + 0x1C));
+		node = memory_get_long(node);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	const char *rom_path = NULL;
 	int model = 68020, jit_kb = 0, opt;
-	int force = 0;
-	while ((opt = getopt(argc, argv, "r:C:j:t:a:v:bm:fcnN")) != -1) {
+	int force = 0, extrom = 0, fast_mb = 8, slow_kb = 0;
+	const char *dev = NULL;
+	while ((opt = getopt(argc, argv, "r:C:j:t:a:v:bm:fcnNF:S:PBqEd:")) != -1) {
 		switch (opt) {
+		case 'F': fast_mb = atoi(optarg); break;
+		case 'S': slow_kb = atoi(optarg); break;
+		case 'P': fast_pri = 5; break;
+		case 'B': fast_pri = -20; break;
+		case 'q': quiet = 1; break;
+		case 'E': extrom = 1; break;
+		case 'd': dev = optarg; break;
 		case 'r': rom_path = optarg; break;
 		case 'C': model = atoi(optarg); break;
 		case 'j': jit_kb = atoi(optarg); break;
@@ -655,67 +848,118 @@ int main(int argc, char **argv)
 		case 'n': shadow = 0; break;
 		case 'N': devwin = 0; break;
 		default:
-			fprintf(stderr, "usage: %s -r rom [-C model] [-j KB] [-t s] [-a addr] [-v addr] [-b [-m mode] [-f] [-n] [-c]]\n", argv[0]);
+			fprintf(stderr, "usage: %s -r rom [-C model] [-j KB] [-t s] [-a addr] [-v addr] [-q] "
+			                "[-b [-m mode] [-F MB] [-S KB] [-P | -B] [-E] [-f] [-n] [-N] [-c] [-d file]]\n", argv[0]);
 			return 2;
 		}
 	}
 	if (!rom_path) { fprintf(stderr, "-r rom\n"); return 2; }
 
+	switch (fast_mb) {                    // Zorro II sizes: 1, 2, 4 MB are codes 5, 6, 7 and 8 MB is code 0
+	case 0: break;
+	case 1: ac_rom[0] = 0xE5; break;
+	case 2: ac_rom[0] = 0xE6; break;
+	case 4: ac_rom[0] = 0xE7; break;
+	case 8: ac_rom[0] = 0xE0; break;
+	default: fprintf(stderr, "-F: 0, 1, 2, 4 or 8 MB\n"); return 2;
+	}
+	fast_size = (uae_u32)fast_mb << 20;
+	if (slow_kb < 0 || slow_kb > 1536 || slow_kb % 512) { fprintf(stderr, "-S: 0, 512, 1024 or 1536 KB\n"); return 2; }
+
 	if (bridge) {
-		if (!force && !flat_core_loaded()) {
+		if (!force && !dev && !flat_core_loaded()) {
 			fprintf(stderr, "no running core has \"lwbridge-flat\" in its path: without the flat window "
 			                "an access to it can hang the ARM (-f overrides)\n");
 			return 2;
 		}
-		int memfd = open("/dev/mem", O_RDWR | O_SYNC);
-		if (memfd < 0) { perror("/dev/mem"); return 1; }
-		volatile uae_u8 *lw = (volatile uae_u8 *)mmap(NULL, LW_SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, LW_BASE);
+		int memfd = open(dev ? dev : "/dev/mem", O_RDWR | O_SYNC);
+		if (memfd < 0) { perror(dev ? dev : "/dev/mem"); return 1; }
+		off_t lw_base = LW_BASE;
+		if (dev) { lw_base = 0; win_base = LW_SPAN; shd_base = LW_SPAN + NATMEM_SIZE; devwin = 0; }
+		volatile uae_u8 *lw = (volatile uae_u8 *)mmap(NULL, LW_SPAN, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, lw_base);
 		if (lw == MAP_FAILED) { perror("mmap lw"); return 1; }
 		ctl = (volatile uae_u32 *)(lw + PX_CTL);
 		if (ctl[0] != PX_MAGIC) { fprintf(stderr, "no armcpu_bridge: control register 0 reads %08x\n", ctl[0]); return 1; }
 		if (!(ctl[3] & 0x100)) { fprintf(stderr, "the CPU is not set to 68000: the proxy only replaces the fx68k\n"); return 1; }
-		int winfd = devwin ? open("/dev/armwin", O_RDWR) : -1;
+		winfd = devwin ? open("/dev/armwin", O_RDWR) : -1;
 		if (devwin && winfd < 0) { devwin = 0; winfd = memfd; fprintf(stderr, "armuae: no /dev/armwin (insmod armwin.ko): window strongly ordered\n"); }
 		if (!devwin) winfd = memfd;
-		// natmem is the window; fast RAM and the ROM copy go over it
-		natmem_offset = (uae_u8 *)mmap(NULL, NATMEM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, winfd, HF_BASE);
+		// natmem is the window; the ROM copy and, once configured, fast RAM go over it
+		natmem_offset = (uae_u8 *)mmap(NULL, NATMEM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, winfd, win_base);
 		if (natmem_offset == MAP_FAILED) { perror("mmap window"); return 1; }
-		if (mmap(natmem_offset + 0x200000, 0x800000, PROT_READ | PROT_WRITE,
-		         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED ||
-		    mmap(natmem_offset + 0xF80000, 0x080000, PROT_READ | PROT_WRITE,
+		if (mmap(natmem_offset + 0xF80000, 0x080000, PROT_READ | PROT_WRITE,
 		         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
-			perror("mmap fast/ROM over the window");
+			perror("mmap ROM over the window");
 			return 1;
+		}
+		// Slow RAM: only the CPU reaches it (Agnus's DMA does not), so the
+		// ARM can hold it as well as the board, and code there runs at the
+		// board's speed instead of a bus cycle an access.
+		if (slow_kb && mmap(natmem_offset + 0xC00000, slow_kb << 10, PROT_READ | PROT_WRITE,
+		                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
+			perror("mmap slow RAM");
+			return 1;
+		}
+		if (fast_size) {
+			fast_fd = memfd_create("armuae-fast", 0);
+			if (fast_fd < 0 || ftruncate(fast_fd, fast_size) ||
+			    (fast_rw = (uae_u8 *)mmap(NULL, fast_size, PROT_READ | PROT_WRITE, MAP_SHARED, fast_fd, 0)) == MAP_FAILED) {
+				perror("fast RAM");
+				return 1;
+			}
 		}
 		atexit(release_bus);
 		signal(SIGBUS, on_fatal);
 		signal(SIGILL, on_fatal);
 		signal(SIGFPE, on_fatal);
 		signal(SIGABRT, on_fatal);
-		signal(SIGHUP, on_signal);
 		owning = 1;
 		ctl[1] = CTRL_OWN | bmode;
 		if ((ctl[1] & 7) != (CTRL_OWN | bmode)) { fprintf(stderr, "CTRL did not take %u\n", CTRL_OWN | bmode); return 1; }
+		// a clean machine, then chip RAM's size; the probe leaves the core's
+		// overlay off, so the shadow copy below reads chip RAM and not the ROM
+		ctl[1] = CTRL_OWN | bmode | CTRL_RESET;
+		usleep(20);
+		ctl[1] = CTRL_OWN | bmode;
+		chip_mask = chip_probe() - 1;
+		if (extrom) {
+			uae_u8 *copy = (uae_u8 *)malloc(0x80000);
+			if (!copy) return 1;
+			for (uae_u32 a = 0; a < 0x80000; a += 4)
+				*(uae_u32 *)(copy + a) = *(volatile uae_u32 *)(natmem_offset + 0xE00000 + a);
+			if (mmap(natmem_offset + 0xE00000, 0x080000, PROT_READ | PROT_WRITE,
+			         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) { perror("mmap extended ROM"); return 1; }
+			memcpy(natmem_offset + 0xE00000, copy, 0x80000);
+			free(copy);
+		}
 		// a cold start, as armcpu makes it: no ExecBase at $4 (Kickstart would
 		// take the last session's for a warm reboot and reuse its lists), and
 		// no 'HELP' at $0 with an alert at $100
 		for (uae_u32 a = 0; a < 8; a += 2) *(volatile uae_u16 *)(natmem_offset + a) = 0;
 		for (uae_u32 a = 0x100; a < 0x108; a += 2) *(volatile uae_u16 *)(natmem_offset + a) = 0;
 		if (shadow) {
-			shadow_rw = (uae_u8 *)mmap(NULL, CHIP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, winfd, SHADOW_PHYS);
-			chipwin   = (uae_u8 *)mmap(NULL, CHIP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, winfd, HF_BASE);
+			shadow_rw = (uae_u8 *)mmap(NULL, CHIP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, winfd, shd_base);
+			chipwin   = (uae_u8 *)mmap(NULL, CHIP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, winfd, win_base);
 			if (shadow_rw == MAP_FAILED || chipwin == MAP_FAILED) { perror("mmap shadow"); return 1; }
 			bmode |= CTRL_MIRROR;
 			struct timespec c0;
 			clock_gettime(CLOCK_MONOTONIC, &c0);
 			shadow_copy();
 			if (!(ctl[1] & CTRL_MIRROR)) { fprintf(stderr, "this core has no chip RAM mirror (CTRL[4]): run with -n\n"); return 1; }
-			if (mmap(natmem_offset, CHIP_SIZE, PROT_READ, MAP_SHARED | MAP_FIXED, memfd, SHADOW_PHYS) == MAP_FAILED) {
-				perror("mmap shadow over the window");
-				return 1;
-			}
+			for (uae_u32 a = 0; a < CHIP_SIZE; a += chip_mask + 1)   // wrapping at chip RAM's size
+				if (mmap(natmem_offset + a, chip_mask + 1, PROT_READ, MAP_SHARED | MAP_FIXED, memfd, shd_base) == MAP_FAILED) {
+					perror("mmap shadow over the window");
+					return 1;
+				}
 			printf("armuae: chip RAM from the DDR3 shadow, copied in %.2f s\n", since(&c0));
 		}
+		else for (uae_u32 a = chip_mask + 1; a < CHIP_SIZE; a += chip_mask + 1)
+			if (mmap(natmem_offset + a, chip_mask + 1, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, winfd, win_base) == MAP_FAILED) {
+				perror("mmap chip RAM");
+				return 1;
+			}
+		printf("armuae: chip RAM %u KB (measured on the chip bus), fast RAM %d MB and slow RAM %d KB in ARM memory, window %s\n",
+		       (chip_mask + 1) >> 10, fast_mb, slow_kb, devwin ? "Device memory (/dev/armwin)" : "strongly ordered (/dev/mem)");
 	}
 	else {
 #ifdef MAP_32BIT
@@ -742,11 +986,12 @@ int main(int argc, char **argv)
 		if (shadow) chip_ram_bank = &shd_bank;
 		if (counting) chip_ram_bank = &cnt_ram_bank;
 		map(chip_ram_bank, 0x000000, 0x200000);  // chip RAM (and the ROM, while the overlay is on)
-		map(&fast_bank, 0x200000, 0x800000);  // the board, once autoconfig has placed it
+		map(&wio_bank, 0x200000, 0x800000);   // the board goes here, once autoconfig has placed it
 		map(counting ? &cnt_cia_bank : &ciaw_bank, 0xA00000, 0x200000);  // the CIAs (CIA-A's PA0 is the overlay)
 		map(counting ? &cnt_ram_bank : &wram_bank, 0xC00000, 0x180000);  // slow RAM, never mirrored
+		if (slow_kb) map(&fast_bank, 0xC00000, slow_kb << 10);  // -S
 		map(counting ? &cnt_io_bank : &wio_bank, 0xD80000, 0x100000);  // the custom chips, RTC, IDE
-		map(&wio_bank,  0xE00000, 0x080000);
+		map(extrom ? &rom_bank : &wio_bank, 0xE00000, 0x080000);  // -E: the CD32's extended ROM, copied
 		map(&ac_bank,   0xE80000, 0x080000);  // autoconfig
 		map(&wio_bank,  0xF00000, 0x080000);
 		map(&rom_bank,  0xF80000, 0x080000);
@@ -784,6 +1029,7 @@ int main(int argc, char **argv)
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
+	signal(SIGHUP, on_signal);
 	signal(SIGUSR1, on_where);
 	{ struct sigaction sa = {}; sa.sa_sigaction = on_segv; sa.sa_flags = SA_SIGINFO; sigaction(SIGSEGV, &sa, NULL); }
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -792,6 +1038,17 @@ int main(int argc, char **argv)
 	events_schedule();
 	printf("armuae: Amiberry 5.7.4 68k core, %d, %s, %s, ROM %s\n", model,
 	       currprefs.cachesize ? "JIT" : "interpreter", bridge ? "the Amiga through the flat window" : "no chipset", rom_path);
+	if (bridge && !dev) {
+		// On ARM core 0, away from Main, which keeps core 1 busy. Not armcpu's
+		// -R as well (every interrupt and task moved to core 1, SCHED_FIFO):
+		// USB, the WiFi and Main then share one core, network answers got
+		// slower and less even (95% of them within 200 ms instead of 148,
+		// 2026-12-31), and the JIT is not short of time.
+		cpu_set_t set;
+		CPU_ZERO(&set);
+		CPU_SET(0, &set);
+		if (sched_setaffinity(0, sizeof(set), &set)) perror("armuae: cannot pin to cpu 0");
+	}
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	t_last = t0;
 	quit_program = UAE_RESET_HARD;
@@ -803,6 +1060,7 @@ int main(int argc, char **argv)
 		printf("  long at %06x: %08x (count %u)\n", check_addr,
 		       ld32((uae_u32 *)(natmem_offset + check_addr)), n);
 	if (bridge) {
+		print_memlist();
 		release_bus();
 		printf("  bus given back: the 68000 restarts from its reset vector\n");
 	}

@@ -28,6 +28,7 @@ The run then:
    publishes the release with these files attached:
    - `MiSTer_AmigaCD` (stripped)
    - `MiSTer_AmigaCD.elf` (the same build with symbols, for reading crash logs)
+   - `armcpu-jit` (the ARM CPU option at full speed: `/media/fat/armcpu-jit`)
    - `SHA256SUMS`
 
 ## The AmigaCD package

@@ -123,8 +123,9 @@ jobs:
           ls -R dist-in
           cp dist-in/bin/MiSTer     dist/MiSTer_AmigaCD
           cp dist-in/bin/MiSTer.elf dist/MiSTer_AmigaCD.elf
-          chmod +x dist/MiSTer_AmigaCD
-          (cd dist && sha256sum MiSTer_AmigaCD MiSTer_AmigaCD.elf > SHA256SUMS)
+          cp dist-in/tools/armuae/armcpu-jit dist/armcpu-jit
+          chmod +x dist/MiSTer_AmigaCD dist/armcpu-jit
+          (cd dist && sha256sum MiSTer_AmigaCD MiSTer_AmigaCD.elf armcpu-jit > SHA256SUMS)
           cat dist/SHA256SUMS
 
       # Since the newest earlier v* tag on this branch; the first release has
@@ -146,6 +147,9 @@ jobs:
             printf 'Copy `MiSTer_AmigaCD` to the root of the SD card, beside `MiSTer`, '
             printf 'and see docs/deployment.md. `SHA256SUMS` lists the checksums; '
             printf '`MiSTer_AmigaCD.elf` is the same build with symbols, for crash logs.\n\n'
+            printf '`armcpu-jit` goes beside it for the ARM CPU option at full speed. It is '
+            printf 'built from tools/armuae and Amiberry v5.7.4 (GPL-3), which '
+            printf '`tools/armuae/build.sh` fetches.\n\n'
             printf 'Built from %s.\n' "$GITHUB_SHA"
           } > dist/NOTES.md
           cat dist/NOTES.md
@@ -164,4 +168,4 @@ jobs:
             --title "MiSTer_AmigaCD $TAG" \
             --notes-file dist/NOTES.md \
             "${args[@]}" \
-            dist/MiSTer_AmigaCD dist/MiSTer_AmigaCD.elf dist/SHA256SUMS
+            dist/MiSTer_AmigaCD dist/MiSTer_AmigaCD.elf dist/armcpu-jit dist/SHA256SUMS

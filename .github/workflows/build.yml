@@ -111,6 +111,13 @@ jobs:
       - name: Build armcpu
         run: make -C tools/armcpu
 
+      # The fast half of the OSD's ARM CPU option: Amiberry's 68k JIT (GPL-3,
+      # fetched at a pinned commit, not kept here). Main runs it when it is
+      # installed as /media/fat/armcpu-jit, and armcpu above when it is not.
+      - name: Build armcpu-jit
+        timeout-minutes: 15
+        run: WORK="$RUNNER_TEMP/armuae" bash tools/armuae/build.sh
+
       # MEASUREMENT ONLY: phase 1 of docs/fmv-plan.md. Times MPEG-1 decoding on
       # the MiSTer's ARM, which decides whether the CD32 FMV module can be
       # decoded in Main at all.
@@ -140,6 +147,7 @@ jobs:
             bin/MiSTer.elf
             tools/latprobe/latprobe
             tools/armcpu/armcpu
+            tools/armuae/armcpu-jit
             tools/fmvbench/fmvbench
           if-no-files-found: error
           # Without this these keep the repository default and never expire. 493
@@ -188,6 +196,14 @@ jobs:
           qemu="$(command -v qemu-arm || command -v qemu-arm-static)"
           FMVBENCH_BIN=tools/fmvbench/fmvbench FMVBENCH_RUNNER="$qemu" \
           FMVBENCH_ACCELS="c arm" python3 tools/fmvbench/test_fmvbench.py
+
+      # The ARM binary itself, JIT and all, on a plain file standing in for the
+      # bridge. After fmvbench's step for the qemu it installs.
+      - name: armcpu-jit's memory map and JIT (qemu)
+        timeout-minutes: 10
+        run: |
+          ARMUAE_RUNNER="$(command -v qemu-arm || command -v qemu-arm-static)" \
+            python3 tools/armuae/test_armuae.py
 
   # RTL simulation. Icarus rather than ModelSim: ModelSim is not installed on the
   # dev machine (C:\intelFPGA_lite\17.0 carries quartus only), and the testbench is
