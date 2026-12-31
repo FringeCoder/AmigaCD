@@ -10,7 +10,7 @@ instruction cache on, so what is checked is the JIT as well as the memory map.
 Each check matches one of tools/armcpu/test_armcpu.py's, and the two have to
 agree: Main starts whichever of the two is installed.
 """
-import mmap, os, struct, subprocess, sys, tempfile, time
+import mmap, os, re, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 exe = os.environ.get("ARMUAE_BIN") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "armcpu-jit")
@@ -111,6 +111,9 @@ odd = (VEC + CACHE + OVL +
     w(0x23FC, 0x5566, 0x7788, 0x00DA, 0x0008) +
     w(0x2039, 0x00DA, 0x0008, 0x23C0, 0x0000, 0x0304) + HALT)
 
+# BSR and RTS for ever, with the stack in chip RAM
+bsr = VEC + CACHE + OVL + w(0x5280, 0x6102, 0x60FA, 0x4E75)   # addq.l #1,d0; bsr.s sub; bra.s; sub: rts
+
 # how long a sleeping CPU takes to see an interrupt, in ms: the 5th fastest of 25,
 # as on a busy machine this process and qemu wait for their turn as well
 def wake_ms(run):
@@ -130,10 +133,10 @@ jobs = {
     "overlay": (overlay, "-q"), "irq": (irq, "-q"), "wake": (wake, "-q"), "board": (board,), "none": (board, "-F", "0", "-q"),
     "two": (board, "-F", "2", "-q"), "behind": (header(0x200000), "-B", "-q"), "first": (header(0x200000), "-P", "-q"),
     "plain": (header(0x200000), "-q"), "moved": (header(0x400000), "-B", "-F", "4", "-q"),
-    "slow": (slow, "-S", "512", "-q"), "ext": (ext, "-E", "-q"), "noshadow": (overlay, "-n", "-q"), "odd": (odd, "-q"),
+    "slow": (slow, "-S", "512", "-q"), "ext": (ext, "-E", "-q"), "noshadow": (overlay, "-n", "-q"), "odd": (odd, "-q"), "bsr": (bsr,),
     "not68000": (overlay, "-q"), "nomagic": (overlay, "-q"),
 }
-extra = {"irq": dict(status=0x106), "wake": dict(seconds="6", during=wake_ms), "not68000": dict(status=0), "nomagic": dict(magic=0),
+extra = {"bsr": dict(seconds="3.5"), "irq": dict(status=0x106), "wake": dict(seconds="6", during=wake_ms), "not68000": dict(status=0), "nomagic": dict(magic=0),
          "ext": dict(preset=((0xE00000, b"\x11\x14\x4E\xF9"),))}
 with ThreadPoolExecutor(os.cpu_count() or 2) as pool:
     R = dict(zip(jobs, pool.map(lambda n: Run(n, *jobs[n], **extra.get(n, {})), jobs)))
@@ -152,8 +155,10 @@ for n in ("overlay", "noshadow"):
 b = R["board"]
 taken = struct.unpack(">H", R["irq"].at(0x2000, 2))[0]
 wake = R["wake"].during
+faults = [int(n) for n in re.findall(r"(\d+) stores from compiled code", R["bsr"].out)]
 checks.update({
     "a stopped CPU sees an interrupt at once (%.2f ms)" % wake: wake < 6,
+    "BSR's push is not compiled as a direct store over and over (%s faults)" % faults: bool(faults) and max(faults) < 50,
     "the shadow has what chip RAM has": R["overlay"].at(0, 0x1000) == R["overlay"].at(0, 0x1000, SHD),
     "a level that stays up is taken again (%d times)" % taken: taken > 100,
     "board: er_Type and er_Product nibbles": b.at(0x300, 4) == b"\xE0\x00\xF0\xE0",

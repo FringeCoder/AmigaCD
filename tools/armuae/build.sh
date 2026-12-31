@@ -18,8 +18,7 @@
 #   override/    a target.h without Amiberry's front end
 #   stubs.cpp    the rest of the emulator, as far as the core reaches it
 #   armuae.cpp   the memory map, interrupts, the clock and main()
-#   patch_newcpu.py  keeps pissoff and natmem_offset within 4 KB of regs, where
-#                the JIT's [regs, #imm12] loads reach them
+#   patch_amiberry.py  two small changes to Amiberry itself; see there
 #
 # Toolchain: the repo's gcc-arm-10.2 (setup_default_toolchain.sh), as for Main.
 # No -DARM_HAS_DIV: the Cortex-A9 has no SDIV/UDIV, and a JIT built with it
@@ -36,16 +35,18 @@ AMIBERRY_COMMIT=6d672cd0727df7d0b075418876f49e1efd686f54
 
 mkdir -p "$WORK"
 if [ ! -d "$WORK/amiberry" ]; then
-	# that one commit, and in place only once it is complete and patched
+	# that one commit, and in place only once it is complete
 	rm -rf "$WORK/amiberry.new"
 	git init -q "$WORK/amiberry.new"
 	git -C "$WORK/amiberry.new" fetch -q --depth 1 https://github.com/BlitterStudio/amiberry.git $AMIBERRY_COMMIT
 	git -C "$WORK/amiberry.new" checkout -q FETCH_HEAD
-	python3 "$HERE/patch_newcpu.py" "$WORK/amiberry.new/src/newcpu.cpp"
 	mv "$WORK/amiberry.new" "$WORK/amiberry"
 fi
 SRC=$WORK/amiberry/src
 OBJ=$WORK/obj
+# an older tree may lack a patch, and objects do not track headers
+PATCHED=$(python3 "$HERE/patch_amiberry.py" "$SRC")
+if [ -n "$PATCHED" ]; then echo "$PATCHED"; rm -rf "$OBJ"; fi
 mkdir -p "$OBJ"
 
 CXXFLAGS="-std=c++17 -O3 -w -I$HERE/shim -I$HERE/override -I$SRC/include -I$SRC/threaddep -I$SRC/osdep \

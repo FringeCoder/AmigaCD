@@ -606,7 +606,7 @@ path does not have).
   `regs`, and with zero there the first compiled store faults at the 68k
   address itself.
 - `pissoff` and `natmem_offset` must lie within 4 KB of `regs`
-  (`patch_newcpu.py`): the JIT loads them as `[regs, #imm12]`. Out of range
+  (`patch_amiberry.py`): the JIT loads them as `[regs, #imm12]`. Out of range
   it reads the wrong words, and compiled code never pays out its cycles.
 - No `-DARM_HAS_DIV`: the Cortex-A9 has no SDIV/UDIV, unlike the Pi's A7
   and A53, and the first 68k divide died on SIGILL.
@@ -876,16 +876,33 @@ A500's slow RAM in ARM memory as well, 2.0 MIPS before it and 224 after.
 
 SysInfo, on the installed core (7315fbcc), 2026-12-31:
 
-| CPU | memory | MIPS | vs A600 |
-|---|---|---|---|
-| ARM 68020 JIT | A1200, 8 MB fast RAM | 166 | 301x |
-| ARM 68020 JIT | A1200, chip RAM only | 1.3 to 1.5 | 2.3x to 2.7x |
-| ARM 68020 JIT | A500, 512 KB slow RAM | 224 | 406x |
+| CPU | memory | Dhrystones | MIPS | vs A600 |
+|---|---|---|---|---|
+| ARM 68020 JIT | A1200, 8 MB fast RAM | 136,422 | 142 | 258x |
+| the core's 68030 | A1200, 8 MB fast RAM | 7,862 | | |
+| ARM 68020 JIT | A1200, chip RAM only | 14,860 | 15.5 | 28x |
+| the core's 68020 | A1200, chip RAM only | 3,646 | 3.8 | 6.9x |
+| the core's 68030 (cpu 0x22) | A1200, chip RAM only | 3,645 | 3.8 | 6.9x |
+| ARM 68020 JIT | A500, 512 KB slow RAM | | 224 | 406x |
 
-The first line was taken with a file copy running on the same ARM core; the
-prototype gave 187 and 338x. The chip RAM only line was 3.07 MIPS and 5.6x
-with the build before the interrupt changes below and with `-R`; which of the
-two costs it is still open.
+The JIT shares the ARM with Linux, so its figures move with what else runs
+there: 132 to 166 MIPS in the first line. The core's 68030 line with 8 MB is
+the prototype's reference, below.
+
+**The chip RAM only line was 1.7 MIPS, slower than the core's 68020,** until
+Amiberry's `BSR` was fixed. Reads of chip RAM come from a read-only mapping of
+the shadow, so a compiled store to it faults; the handler does the store and
+throws the block away, and the next compile sends the store through a call,
+because the interpreter pass before it notes that the block wrote to chip RAM.
+Every instruction notes that but BSR (`m68k_do_bsr` in `newcpu.h`: `put_long`,
+not `put_long_jit`). A block with a BSR and its stack in chip RAM was compiled
+the same wrong way each time, some 5,000 times a second. `patch_amiberry.py`
+fixes it, and `test_armuae.py` counts the faults.
+
+An earlier build showed 2.6 to 3.1 MIPS on that line, which was not real: it
+lost most of the vertical blank interrupts, so the Amiga's time ran slow and
+SysInfo measured over a longer second. Look at the interrupts per second
+(without `-q`) before believing a speed.
 
 In Dhrystones with 8 MB: 178,777 for the JIT's prototype, 7,862 for the core's
 68030, 7,223 for its 68020, 5,553 for the interpreter. Code and data in fast

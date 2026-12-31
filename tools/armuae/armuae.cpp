@@ -58,7 +58,7 @@ static inline uae_u16 ld16(void *p) { return __builtin_bswap16(*(volatile uae_u1
 static inline uae_u32 ld32(void *p) { return __builtin_bswap32(*(volatile uae_u32 *)p); }
 static inline void st16(void *p, uae_u16 v) { *(volatile uae_u16 *)p = __builtin_bswap16(v); }
 static inline void st32(void *p, uae_u32 v) { *(volatile uae_u32 *)p = __builtin_bswap32(v); }
-// natmem_offset lives in newcpu.cpp, beside regs (patch_newcpu.py)
+// natmem_offset lives in newcpu.cpp, beside regs (patch_amiberry.py)
 size_t natmem_reserved_size;
 bool canbang = true;
 bool jit_direct_compatible_memory = true;
